@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useStore } from '../../context/StoreContext';
 import { BrandLogo } from '../common/BrandLogo';
-import { ShoppingBag, Search, Menu, X, Shield } from 'lucide-react';
+import { ShoppingBag, Search, Menu, X } from 'lucide-react';
 
 export const Navbar: React.FC = () => {
   const {
@@ -137,20 +137,6 @@ export const Navbar: React.FC = () => {
               {siteSettings.buyNowCtaText || 'BUY NOW'}
             </button>
 
-            {/* Accessible Admin Portal Button */}
-            <button
-              onClick={() => navigate('admin')}
-              className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border text-[10px] tracking-wider uppercase font-semibold transition-all ${
-                activeView === 'admin'
-                  ? 'border-gold bg-gold text-[#102719]'
-                  : 'border-forest-light/40 text-cream/70 hover:text-gold hover:border-gold/60'
-              }`}
-              title="Open Owner Admin & Website Editor"
-            >
-              <Shield className="w-3 h-3" />
-              <span>Admin</span>
-            </button>
-
             {/* Mobile Menu Hamburger */}
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -211,17 +197,6 @@ export const Navbar: React.FC = () => {
               }`}
             >
               Hair Ritual
-            </button>
-            <button
-              onClick={() => handleNavClick('admin')}
-              className={`text-left py-2 px-3 rounded-lg transition-colors flex items-center gap-1.5 ${
-                activeView === 'admin'
-                  ? 'bg-gold text-[#102719] font-bold'
-                  : 'text-gold/90 hover:bg-forest'
-              }`}
-            >
-              <Shield className="w-3.5 h-3.5" />
-              <span>Admin</span>
             </button>
           </div>
 

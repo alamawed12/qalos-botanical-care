@@ -21,6 +21,7 @@ import { ProductSize } from '../types';
 export const ProductDetailView: React.FC = () => {
   const {
     products,
+    siteSettings,
     selectedProductId,
     addToCart,
     formatPrice,
@@ -47,7 +48,8 @@ export const ProductDetailView: React.FC = () => {
   const handleWhatsAppOrder = () => {
     const totalFormatted = formatPrice(currentSize.priceETB * quantity, currentSize.priceUSD * quantity);
     const msg = `Hello QALOS Botanical Care! I would like to order:%0A%0AProduct: ${product.name} (${product.nameAmharic})%0ASize: ${currentSize.volume || currentSize.name}%0AQuantity: ${quantity}%0ATotal: ${totalFormatted}%0A%0APlease let me know how to proceed with payment (Telebirr/CBE) and delivery in Ethiopia. Thank you!`;
-    window.open(`https://wa.me/251959631562?text=${msg}`, '_blank');
+    const whatsappDigits = siteSettings.whatsappNumber.replace(/[^0-9]/g, '') || '251959631562';
+    window.open(`https://wa.me/${whatsappDigits}?text=${msg}`, '_blank');
   };
 
   const handleShare = () => {

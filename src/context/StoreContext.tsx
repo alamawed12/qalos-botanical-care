@@ -84,6 +84,13 @@ interface StoreContextType {
   markMessageReviewed: (id: string) => void;
   deleteContactMessage: (id: string) => void;
 
+  // Admin Order Alerts & Real-Time New Order Tracking
+  seenOrderIds: string[];
+  newOrderCount: number;
+  markOrderSeen: (orderId: string) => void;
+  markAllOrdersSeen: () => void;
+  simulateIncomingOrder: () => Order;
+
   // Checkout & Orders
   placeOrder: (orderPayload: {
     customerName: string;
@@ -127,6 +134,7 @@ const LS_ORDERS = 'qalos_orders_v2';
 const LS_CART = 'qalos_cart_v2';
 const LS_CONTACTS = 'qalos_contacts_v2';
 const LS_SUBSCRIBERS = 'qalos_subscribers_v2';
+const LS_SEEN_ORDERS = 'qalos_seen_orders_v2';
 
 function resolveRouteFromUrl(): { view: ViewMode; productId?: string } {
   const path = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
@@ -211,6 +219,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   });
 
+  const [seenOrderIds, setSeenOrderIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(LS_SEEN_ORDERS);
+      return saved ? JSON.parse(saved) : INITIAL_ORDERS.map((o) => o.id);
+    } catch {
+      return INITIAL_ORDERS.map((o) => o.id);
+    }
+  });
+
   const [cart, setCart] = useState<CartItem[]>(() => {
     try {
       const saved = localStorage.getItem(LS_CART);
@@ -219,6 +236,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return [];
     }
   });
+
+  const newOrderCount = orders.filter(
+    (o) => !seenOrderIds.includes(o.id) && o.status !== 'Cancelled'
+  ).length;
 
   const initialRoute = resolveRouteFromUrl();
   const [currency, setCurrency] = useState<'ETB' | 'USD'>('ETB');
@@ -262,7 +283,30 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => persist(LS_ORDERS, orders), [orders]);
   useEffect(() => persist(LS_CONTACTS, contactSubmissions), [contactSubmissions]);
   useEffect(() => persist(LS_SUBSCRIBERS, subscribers), [subscribers]);
+  useEffect(() => persist(LS_SEEN_ORDERS, seenOrderIds), [seenOrderIds]);
   useEffect(() => persist(LS_CART, cart), [cart]);
+
+  // Real-time cross-tab synchronization so /admin gets live New Order notifications immediately
+  useEffect(() => {
+    const handleStorageSync = (e: StorageEvent) => {
+      if (!e.newValue) return;
+      try {
+        const parsed = JSON.parse(e.newValue);
+        if (e.key === LS_ORDERS) setOrders(parsed);
+        else if (e.key === LS_PRODUCTS) setProducts(parsed);
+        else if (e.key === LS_SITE_SETTINGS) setSiteSettings({ ...INITIAL_SITE_SETTINGS, ...parsed });
+        else if (e.key === LS_INGREDIENTS) setIngredients(parsed);
+        else if (e.key === LS_FAQS) setFaqs(parsed);
+        else if (e.key === LS_CONTACTS) setContactSubmissions(parsed);
+        else if (e.key === LS_SUBSCRIBERS) setSubscribers(parsed);
+        else if (e.key === LS_SEEN_ORDERS) setSeenOrderIds(parsed);
+      } catch {
+        // Ignore malformed payloads
+      }
+    };
+    window.addEventListener('storage', handleStorageSync);
+    return () => window.removeEventListener('storage', handleStorageSync);
+  }, []);
 
   const navigate = (view: ViewMode, productId?: string, anchorId?: string) => {
     if (productId) {
@@ -470,14 +514,95 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
 
     setOrders((prev) => [newOrder, ...prev]);
+
+    // Dispatch instant external alerts if configured by owner (Telegram Bot / Webhook)
+    dispatchExternalOrderAlert(newOrder, siteSettings);
+
     clearCart();
     setSelectedOrderId(newOrder.id);
     navigate('order-confirmation');
     return newOrder;
   };
 
+  const dispatchExternalOrderAlert = (order: Order, settings: SiteSettings) => {
+    const itemLines = order.items
+      .map((i) => `• ${i.productName} (${i.sizeName}) × ${i.quantity}`)
+      .join('\n');
+    const summaryText = `🌿 NEW QALOS ORDER #${order.id}\n👤 ${order.customerName} (${order.customerPhone})\n📍 ${order.city}, ${order.subcityOrAddress}\n💳 ${order.paymentMethod.toUpperCase()}${
+      order.paymentReference ? ` (Ref: ${order.paymentReference})` : ''
+    }\n📦 Items:\n${itemLines}\n💰 Total: ${order.totalETB.toLocaleString()} ETB`;
+
+    if (settings.telegramBotToken?.trim() && settings.telegramChatId?.trim()) {
+      fetch(`https://api.telegram.org/bot${settings.telegramBotToken.trim()}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: settings.telegramChatId.trim(),
+          text: summaryText,
+        }),
+      }).catch(() => {});
+    }
+
+    if (settings.orderWebhookUrl?.trim()) {
+      fetch(settings.orderWebhookUrl.trim(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event: 'new_order',
+          text: summaryText,
+          order,
+        }),
+      }).catch(() => {});
+    }
+  };
+
+  const markOrderSeen = (orderId: string) => {
+    setSeenOrderIds((prev) => (prev.includes(orderId) ? prev : [...prev, orderId]));
+  };
+
+  const markAllOrdersSeen = () => {
+    setSeenOrderIds(orders.map((o) => o.id));
+  };
+
+  const simulateIncomingOrder = (): Order => {
+    const sampleProduct = products[0] || INITIAL_PRODUCTS[0];
+    const sampleSize = sampleProduct.sizes[0];
+    const mockOrder: Order = {
+      id: `QAL-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      createdAt: new Date().toISOString(),
+      customerName: 'Samrawit Tadesse',
+      customerEmail: 'samrawit.t@example.com',
+      customerPhone: '+251 911 884 321',
+      city: 'Addis Ababa',
+      subcityOrAddress: 'Bole Rwanda, House #108',
+      deliveryMethod: 'addis-express',
+      deliveryFeeETB: 0,
+      paymentMethod: 'telebirr',
+      paymentReference: `TLB-${Math.floor(100000000 + Math.random() * 900000000)}`,
+      items: [
+        {
+          productId: sampleProduct.id,
+          productName: sampleProduct.name,
+          sizeName: sampleSize.volume || sampleSize.name,
+          quantity: 1,
+          unitPriceETB: sampleSize.priceETB,
+          unitPriceUSD: sampleSize.priceUSD,
+        },
+      ],
+      subtotalETB: sampleSize.priceETB,
+      discountETB: 0,
+      totalETB: sampleSize.priceETB,
+      status: 'Pending',
+      notes: 'Simulated live storefront order test.',
+    };
+    setOrders((prev) => [mockOrder, ...prev]);
+    dispatchExternalOrderAlert(mockOrder, siteSettings);
+    return mockOrder;
+  };
+
   const updateOrderStatus = (orderId: string, status: Order['status']) => {
     setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status } : o)));
+    markOrderSeen(orderId);
     showNotification(`Order ${orderId} status updated to ${status}.`);
   };
 
@@ -554,7 +679,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setFaqs(INITIAL_FAQS);
     setSiteSettings(INITIAL_SITE_SETTINGS);
     setOrders(INITIAL_ORDERS);
-    [LS_PRODUCTS, LS_INGREDIENTS, LS_FAQS, LS_SITE_SETTINGS, LS_ORDERS].forEach((k) =>
+    setSeenOrderIds(INITIAL_ORDERS.map((o) => o.id));
+    [LS_PRODUCTS, LS_INGREDIENTS, LS_FAQS, LS_SITE_SETTINGS, LS_ORDERS, LS_SEEN_ORDERS].forEach((k) =>
       localStorage.removeItem(k)
     );
     showNotification('All website content, images, and catalog reset to defaults.');
@@ -611,6 +737,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         submitContactMessage,
         markMessageReviewed,
         deleteContactMessage,
+        seenOrderIds,
+        newOrderCount,
+        markOrderSeen,
+        markAllOrdersSeen,
+        simulateIncomingOrder,
         placeOrder,
         updateOrderStatus,
         deleteOrder,

@@ -4,7 +4,7 @@ import { BrandLogo } from '../components/common/BrandLogo';
 import { Leaf, Heart, ShieldCheck, Sparkles, ArrowRight, Compass, Sun, Droplets } from 'lucide-react';
 
 export const AboutView: React.FC = () => {
-  const { navigate } = useStore();
+  const { navigate, siteSettings } = useStore();
 
   return (
     <div className="bg-forest-dark min-h-screen text-cream pb-24">
@@ -14,10 +14,10 @@ export const AboutView: React.FC = () => {
         <div className="max-w-4xl mx-auto text-center space-y-6 relative z-10">
           <BrandLogo size="lg" variant="gold" showSubtitle={true} showAmharic={true} />
           <h1 className="text-4xl sm:text-6xl font-serif text-cream leading-tight">
-            Ritual-Driven, Plant-Based Hair Care Rooted in Ethiopian Heritage
+            {siteSettings.aboutPageTitle}
           </h1>
           <p className="text-base sm:text-lg text-cream/75 font-light max-w-2xl mx-auto leading-relaxed">
-            Bridging ancestral herbal preparations with international clean beauty standards.
+            {siteSettings.aboutPageSubtitle}
           </p>
         </div>
       </div>
@@ -31,20 +31,10 @@ export const AboutView: React.FC = () => {
               Chapter 01 · Origin
             </span>
             <h2 className="text-3xl sm:text-4xl font-serif text-cream">
-              The Genesis of QALOS
+              {siteSettings.aboutChapter1Heading}
             </h2>
             <div className="space-y-4 text-cream/80 text-sm font-light leading-relaxed">
-              <p>
-                QALOS was born in Addis Ababa out of deep reverence for Ethiopia’s ancestral plant wisdom. 
-                For centuries across the highland plateaus and fertile valleys, women and families have prepared 
-                hair wellness elixirs using cold-pressed black seeds (Tikur Azmud), soaked fenugreek mucilage (Abish), 
-                and aromatic herbs like clove and bay leaf.
-              </p>
-              <p>
-                In today&apos;s fast-paced world, modern hair care has increasingly traded intentional botanical 
-                nourishment for quick chemical fixes—leaving textured, curly, and dry hair vulnerable to damage, 
-                breakage, and environmental stress.
-              </p>
+              <p>{siteSettings.aboutChapter1Text}</p>
               <p>
                 QALOS was founded to restore hair wellness as a mindful ceremony: unhurried, pure, and deeply connected 
                 to nature.
@@ -56,13 +46,13 @@ export const AboutView: React.FC = () => {
             <div className="border border-gold/40 p-3 bg-forest shadow-2xl">
               <div className="aspect-[4/3] overflow-hidden bg-forest-dark">
                 <img
-                  src="/images/before-wash-oil-botanical.jpg"
-                  alt="QALOS Botanical Heritage"
+                  src={siteSettings.aboutChapter1Image}
+                  alt={siteSettings.aboutChapter1Heading}
                   className="w-full h-full object-cover"
                 />
               </div>
               <div className="p-3 text-[11px] text-cream/60 flex justify-between">
-                <span className="text-gold font-medium">Addis Ababa, Ethiopia</span>
+                <span className="text-gold font-medium">{siteSettings.location}</span>
                 <span>Cold-Pressed Botanical Extraction</span>
               </div>
             </div>
@@ -76,11 +66,10 @@ export const AboutView: React.FC = () => {
               Chapter 02 · Philosophy
             </span>
             <h2 className="text-3xl sm:text-4xl font-serif text-cream">
-              The Architecture of Slow Hair Care
+              {siteSettings.aboutChapter2Heading}
             </h2>
             <p className="text-sm text-cream/80 font-light leading-relaxed">
-              Rather than promoting quick cosmetic fixes, QALOS frames hair care as a mindful, unhurried routine. 
-              Our formulas are anchored around two timeless on-pack principles:
+              {siteSettings.aboutChapter2Text}
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-4 text-left">
@@ -111,8 +100,8 @@ export const AboutView: React.FC = () => {
             <div className="border border-gold/40 p-3 bg-forest shadow-2xl">
               <div className="aspect-[4/3] overflow-hidden bg-forest-dark">
                 <img
-                  src="/images/qalos-lineup-pedestals.jpg"
-                  alt="QALOS Bilingual Packaging Lineup"
+                  src={siteSettings.aboutChapter3Image}
+                  alt={siteSettings.aboutChapter3Heading}
                   className="w-full h-full object-cover"
                 />
               </div>
@@ -128,13 +117,10 @@ export const AboutView: React.FC = () => {
               Chapter 03 · Cultural Authenticity
             </span>
             <h2 className="text-3xl sm:text-4xl font-serif text-cream">
-              Proud Ge&apos;ez Script & African Clean Beauty
+              {siteSettings.aboutChapter3Heading}
             </h2>
             <div className="space-y-4 text-cream/80 text-sm font-light leading-relaxed">
-              <p>
-                By pairing English product titles with prominent Amharic (Ge&apos;ez script) translations directly 
-                on our front labels, QALOS establishes an unapologetic connection to Ethiopian linguistic and cultural heritage.
-              </p>
+              <p>{siteSettings.aboutChapter3Text}</p>
               <p>
                 Too often, African botanicals have been exported as raw commodities only to be rebranded by overseas corporations. 
                 QALOS represents Ethiopian ownership of Ethiopian natural wisdom—engineered, formulated, packaged, and celebrated right at the source in Addis Ababa.

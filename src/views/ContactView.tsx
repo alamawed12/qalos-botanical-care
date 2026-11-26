@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { useStore } from '../context/StoreContext';
-import { BRAND_INFO } from '../data/initialData';
 import { Phone, Mail, Globe, MapPin, MessageCircle, Send, CheckCircle2, ChevronDown, ChevronUp, Sparkles } from 'lucide-react';
+import { InstagramIcon } from '../components/common/SocialIcons';
 
 export const ContactView: React.FC = () => {
-  const { showNotification } = useStore();
+  const { faqs, siteSettings, submitContactMessage } = useStore();
 
   const [form, setForm] = useState({
     name: '',
@@ -20,38 +20,17 @@ export const ContactView: React.FC = () => {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (form.name && form.email && form.message) {
+      submitContactMessage({
+        name: form.name,
+        email: form.email,
+        phone: form.phone,
+        subject: form.subject,
+        message: form.message,
+      });
       setSubmitted(true);
-      showNotification('Thank you. Your message has been dispatched to QALOS customer concierge.');
       setForm({ name: '', email: '', phone: '', subject: 'Order & Delivery Inquiry', message: '' });
     }
   };
-
-  const faqs = [
-    {
-      q: 'How does local delivery work in Addis Ababa?',
-      a: 'We offer express courier delivery across all sub-cities in Addis Ababa (Bole, Kirkos, Yeka, Lideta, Arada, Nifas Silk, etc.). Orders over 3,000 ETB qualify for complimentary free delivery. Same-day or next-day delivery is standard.'
-    },
-    {
-      q: 'What payment methods do you accept in Ethiopia?',
-      a: 'We accept Telebirr, CBE Birr / Commercial Bank of Ethiopia direct bank transfers, Cash on Delivery (Addis Ababa only), and international credit cards via secure checkout.'
-    },
-    {
-      q: 'Can I order directly via WhatsApp?',
-      a: 'Yes! Simply click any "Order via WhatsApp" button on our site or message our concierge at +251 959 631 562. Our team will take your delivery address and send Telebirr/CBE payment instructions.'
-    },
-    {
-      q: 'Is QALOS suitable for chemically treated or color-treated hair?',
-      a: 'Yes. Our formulas are 100% plant-based and free of sulfates, silicones, and harsh synthetic surfactants, making them deeply restoring for hair undergoing chemical or heat transition.'
-    },
-    {
-      q: 'How often should I use the Herbal Hair Mask?',
-      a: 'We recommend once a week. Because our mask is kept in pure raw dry powder form, mix 2–3 tablespoons freshly before each use for peak botanical potency.'
-    },
-    {
-      q: 'Do you ship to the Ethiopian diaspora internationally?',
-      a: 'Yes, we ship internationally via DHL Express with door-to-door tracking to the USA, Canada, UK, Europe, and the Middle East.'
-    }
-  ];
 
   return (
     <div className="bg-forest-dark min-h-screen text-cream pb-24">
@@ -204,7 +183,7 @@ export const ContactView: React.FC = () => {
                     Instant WhatsApp Concierge
                   </h3>
                   <p className="text-xs text-emerald-300">
-                    Direct phone & WhatsApp chat: +251 959 631 562
+                    Direct phone & WhatsApp chat: {siteSettings.phone}
                   </p>
                 </div>
               </div>
@@ -212,7 +191,7 @@ export const ContactView: React.FC = () => {
                 Prefer to order or ask questions without filling out a form? Click below to open an immediate chat with our team in Addis Ababa.
               </p>
               <a
-                href="https://wa.me/251959631562?text=Hello%20QALOS%2C%20I%20have%20an%20inquiry%20regarding%20your%20botanical%20hair%20care%20products."
+                href={`https://wa.me/${siteSettings.whatsappNumber.replace(/[^0-9]/g, '')}?text=Hello%20QALOS%2C%20I%20have%20an%20inquiry%20regarding%20your%20botanical%20hair%20care%20products.`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs tracking-wider uppercase font-bold text-center block transition-all"
@@ -232,8 +211,8 @@ export const ContactView: React.FC = () => {
                   <Phone className="w-4 h-4 text-gold flex-shrink-0 mt-0.5" />
                   <div>
                     <span className="block text-[10px] uppercase tracking-wider text-cream/50">Telephone</span>
-                    <a href="tel:+251959631562" className="text-cream hover:text-gold font-medium">
-                      {BRAND_INFO.phone}
+                    <a href={`tel:${siteSettings.phone.replace(/\s+/g, '')}`} className="text-cream hover:text-gold font-medium">
+                      {siteSettings.phone}
                     </a>
                   </div>
                 </div>
@@ -242,8 +221,8 @@ export const ContactView: React.FC = () => {
                   <Mail className="w-4 h-4 text-gold flex-shrink-0 mt-0.5" />
                   <div>
                     <span className="block text-[10px] uppercase tracking-wider text-cream/50">Official Email</span>
-                    <a href="mailto:info@qalosnaturals.com" className="text-cream hover:text-gold font-medium">
-                      {BRAND_INFO.email}
+                    <a href={`mailto:${siteSettings.email}`} className="text-cream hover:text-gold font-medium">
+                      {siteSettings.email}
                     </a>
                   </div>
                 </div>
@@ -252,8 +231,28 @@ export const ContactView: React.FC = () => {
                   <Globe className="w-4 h-4 text-gold flex-shrink-0 mt-0.5" />
                   <div>
                     <span className="block text-[10px] uppercase tracking-wider text-cream/50">Official Website</span>
-                    <a href="http://www.qalosnaturals.com" target="_blank" rel="noreferrer" className="text-cream hover:text-gold font-medium">
-                      {BRAND_INFO.website}
+                    <a
+                      href={siteSettings.website.startsWith('http') ? siteSettings.website : `https://${siteSettings.website}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-cream hover:text-gold font-medium"
+                    >
+                      {siteSettings.website}
+                    </a>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-3">
+                  <InstagramIcon className="w-4 h-4 text-gold flex-shrink-0 mt-0.5" />
+                  <div>
+                    <span className="block text-[10px] uppercase tracking-wider text-cream/50">Instagram</span>
+                    <a
+                      href={siteSettings.instagramUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-cream hover:text-gold font-medium"
+                    >
+                      @qalosnaturals
                     </a>
                   </div>
                 </div>
@@ -262,7 +261,7 @@ export const ContactView: React.FC = () => {
                   <MapPin className="w-4 h-4 text-gold flex-shrink-0 mt-0.5" />
                   <div>
                     <span className="block text-[10px] uppercase tracking-wider text-cream/50">Location</span>
-                    <span className="text-cream">{BRAND_INFO.location}</span>
+                    <span className="text-cream">{siteSettings.location}</span>
                   </div>
                 </div>
               </div>
@@ -271,7 +270,7 @@ export const ContactView: React.FC = () => {
                 <span className="block font-semibold text-gold text-[10px] uppercase tracking-wider mb-1">
                   Concierge Operating Hours:
                 </span>
-                <p>{BRAND_INFO.hours}</p>
+                <p>{siteSettings.hours}</p>
               </div>
             </div>
           </div>
@@ -279,7 +278,7 @@ export const ContactView: React.FC = () => {
         </div>
 
         {/* FAQ Accordion Section */}
-        <div className="pt-10 border-t border-forest-light/30">
+        <div id="faq-section" className="pt-10 border-t border-forest-light/30 scroll-mt-24">
           <div className="text-center max-w-xl mx-auto mb-10 space-y-2">
             <span className="text-[10px] font-bold text-gold tracking-widest uppercase block">
               Frequently Asked Questions
@@ -294,19 +293,19 @@ export const ContactView: React.FC = () => {
               const isOpen = openFaq === index;
               return (
                 <div
-                  key={index}
+                  key={faq.id}
                   className="bg-forest-surface/50 border border-forest-light/30 transition-all"
                 >
                   <button
                     onClick={() => setOpenFaq(isOpen ? null : index)}
                     className="w-full p-4 sm:p-5 text-left flex items-center justify-between text-xs sm:text-sm font-medium text-cream hover:text-gold transition-colors"
                   >
-                    <span>{faq.q}</span>
+                    <span>{faq.question}</span>
                     {isOpen ? <ChevronUp className="w-4 h-4 text-gold" /> : <ChevronDown className="w-4 h-4 text-cream/50" />}
                   </button>
                   {isOpen && (
                     <div className="p-4 sm:p-5 pt-0 text-xs text-cream/75 font-light leading-relaxed border-t border-forest-light/20 animate-fadeIn">
-                      {faq.a}
+                      {faq.answer}
                     </div>
                   )}
                 </div>

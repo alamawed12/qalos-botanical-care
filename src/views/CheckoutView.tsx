@@ -17,6 +17,7 @@ import {
 export const CheckoutView: React.FC = () => {
   const {
     cart,
+    siteSettings,
     cartSubtotalETB,
     cartDiscountETB,
     cartTotalETB,
@@ -41,9 +42,10 @@ export const CheckoutView: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Delivery fee calculation
+  const freeShippingLimit = siteSettings.freeShippingThresholdETB || 3000;
   const deliveryFee =
     form.deliveryMethod === 'addis-express'
-      ? cartSubtotalETB >= 3000
+      ? cartSubtotalETB >= freeShippingLimit
         ? 0
         : 150
       : form.deliveryMethod === 'regional-ethiopia'
@@ -104,7 +106,8 @@ export const CheckoutView: React.FC = () => {
       .join('%0A');
 
     const msg = `Hello QALOS Botanical Care!%0A%0AI would like to place an order:%0A%0A*Customer:* ${form.customerName || 'Customer'}%0A*Phone:* ${form.customerPhone || 'Not provided'}%0A*Delivery City:* ${form.city}%0A*Address:* ${form.subcityOrAddress || 'To be specified'}%0A%0A*Items:*%0A${itemsList}%0A%0A*Subtotal:* ${formatPrice(cartSubtotalETB)}%0A*Delivery Fee:* ${formatPrice(deliveryFee)}%0A*Total:* ${formatPrice(grandTotalETB)}%0A*Payment Method:* ${form.paymentMethod}%0A%0APlease confirm my order. Thank you!`;
-    window.open(`https://wa.me/251959631562?text=${msg}`, '_blank');
+    const whatsappDigits = siteSettings.whatsappNumber.replace(/[^0-9]/g, '') || '251959631562';
+    window.open(`https://wa.me/${whatsappDigits}?text=${msg}`, '_blank');
   };
 
   return (
@@ -222,7 +225,7 @@ export const CheckoutView: React.FC = () => {
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                   >
                     <option value="addis-express">
-                      Addis Ababa Express Courier ({cartSubtotalETB >= 3000 ? 'Free' : '150 ETB'})
+                      Addis Ababa Express Courier ({cartSubtotalETB >= freeShippingLimit ? 'Free' : '150 ETB'})
                     </option>
                     <option value="regional-ethiopia">
                       Regional Ethiopian Dispatch (250 ETB)
@@ -345,16 +348,16 @@ export const CheckoutView: React.FC = () => {
               {/* Dynamic Payment Instruction Box */}
               {form.paymentMethod === 'telebirr' && (
                 <div className="p-4 bg-forest-dark border border-gold/40 text-xs space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
                     <span className="font-bold text-gold uppercase tracking-wider text-[11px]">
                       Telebirr Payment Instructions:
                     </span>
-                    <span className="text-[10px] bg-gold/20 text-gold px-2 py-0.5">
-                      Account: 0959 631 562
+                    <span className="text-[10px] bg-gold/20 text-gold px-2 py-0.5 font-mono">
+                      Account: {siteSettings.telebirrPhone}
                     </span>
                   </div>
                   <p className="text-cream/80 leading-relaxed font-light">
-                    Send total amount of <strong className="text-gold">{formatPrice(grandTotalETB)}</strong> to QALOS Botanical Care registered Telebirr number: <strong>0959631562</strong> (Name: QALOS Botanical Care).
+                    Send total amount of <strong className="text-gold">{formatPrice(grandTotalETB)}</strong> via Telebirr to: <strong>{siteSettings.telebirrPhone}</strong> (Merchant: {siteSettings.telebirrMerchantName}).
                   </p>
                   <div>
                     <label className="block text-[10px] uppercase tracking-wider text-cream/60 mt-2 mb-1">
@@ -378,8 +381,8 @@ export const CheckoutView: React.FC = () => {
                   </span>
                   <p className="text-cream/80 font-light">
                     Bank: <strong>Commercial Bank of Ethiopia (CBE)</strong><br />
-                    Account Name: <strong>QALOS Botanical Care</strong><br />
-                    Account Number: <strong>1000 4892 1104 2</strong><br />
+                    Account Name: <strong>{siteSettings.cbeAccountName}</strong><br />
+                    Account Number: <strong>{siteSettings.cbeAccountNumber}</strong><br />
                     Amount: <strong className="text-gold">{formatPrice(grandTotalETB)}</strong>
                   </p>
                   <div>

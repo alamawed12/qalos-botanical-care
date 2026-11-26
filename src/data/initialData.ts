@@ -455,6 +455,9 @@ export const INITIAL_SITE_SETTINGS: SiteSettings = {
   cbeAccountName: 'QALOS Botanical Care',
   cbeAccountNumber: 'Provided upon order confirmation',
   adminPasscode: 'qalos2026',
+  telegramBotToken: '',
+  telegramChatId: '',
+  orderWebhookUrl: '',
 };
 
 export const INITIAL_REVIEWS: Review[] = [

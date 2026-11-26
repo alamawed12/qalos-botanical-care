@@ -198,4 +198,7 @@ export interface SiteSettings {
   cbeAccountName: string;
   cbeAccountNumber: string;
   adminPasscode: string;
+  telegramBotToken?: string;
+  telegramChatId?: string;
+  orderWebhookUrl?: string;
 }

@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { MessageCircle, X, Sparkles } from 'lucide-react';
-import { BRAND_INFO } from '../../data/initialData';
+import { useStore } from '../../context/StoreContext';
 
 export const WhatsAppButton: React.FC = () => {
+  const { siteSettings } = useStore();
   const [showTooltip, setShowTooltip] = useState(false);
 
-  const phoneClean = BRAND_INFO.phone.replace(/[^0-9]/g, '');
+  const phoneClean = (siteSettings.whatsappNumber || siteSettings.phone).replace(/[^0-9]/g, '');
   const defaultMessage = encodeURIComponent(
     'Hello QALOS Botanical Care! I am visiting your website and would like guidance on choosing the right botanical routine for my hair type.'
   );

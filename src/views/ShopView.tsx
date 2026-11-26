@@ -6,6 +6,7 @@ import { ShoppingBag, Eye, Star, ArrowUpDown, ArrowRight, Leaf } from 'lucide-re
 export const ShopView: React.FC = () => {
   const {
     products,
+    siteSettings,
     navigate,
     addToCart,
     setQuickViewProduct,
@@ -51,16 +52,16 @@ export const ShopView: React.FC = () => {
         <div className="max-w-3xl mx-auto space-y-3 relative z-10">
           <div className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-forest border border-gold/40 text-gold text-[10px] tracking-[0.25em] uppercase font-semibold">
             <Leaf className="w-3 h-3" />
-            <span>Pure Botanical Formulations</span>
+            <span>{siteSettings.shopBadge}</span>
           </div>
           <h1 className="text-4xl sm:text-5xl font-serif text-cream">
-            The Botanical Collection
+            {siteSettings.shopHeading}
           </h1>
           <p className="text-sm font-amharic text-sage/80">
-            የኢትዮጵያ ንጹህ የዕፅዋት የፀጉር ምርቶች
+            {siteSettings.shopAmharic}
           </p>
           <p className="text-xs sm:text-sm text-cream/75 font-light max-w-xl mx-auto leading-relaxed pt-1">
-            Formulated from authentic cold-pressed Ethiopian seeds, nourishing oils, and herbal powders.
+            {siteSettings.shopDescription}
           </p>
         </div>
       </div>

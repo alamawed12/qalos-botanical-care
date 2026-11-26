@@ -15,7 +15,7 @@ import { ContactView } from './views/ContactView';
 import { CheckoutView } from './views/CheckoutView';
 import { OrderConfirmationView } from './views/OrderConfirmationView';
 import { AdminView } from './views/AdminView';
-import { Check, Sparkles } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 
 const AppContent: React.FC = () => {
   const { activeView, notification } = useStore();
@@ -47,6 +47,8 @@ const AppContent: React.FC = () => {
     }
   };
 
+  const isAdminRoute = activeView === 'admin';
+
   return (
     <div className="min-h-screen flex flex-col bg-forest-dark text-[#193522]">
       {/* Toast Notification Alert */}
@@ -57,25 +59,21 @@ const AppContent: React.FC = () => {
         </div>
       )}
 
-      {/* Main Luxury Navigation Bar */}
-      <Navbar />
+      {/* Main Luxury Navigation Bar (hidden on dedicated /admin route) */}
+      {!isAdminRoute && <Navbar />}
 
       {/* Dynamic Active View */}
-      <main className={`flex-1 ${activeView !== 'home' ? 'pt-20' : ''}`}>
+      <main className={`flex-1 ${!isAdminRoute && activeView !== 'home' ? 'pt-20' : ''}`}>
         {renderActiveView()}
       </main>
 
       {/* Persistent Multi-Column Luxury Footer */}
-      <Footer />
+      {!isAdminRoute && <Footer />}
 
-      {/* Slide-Over Shopping Cart Drawer */}
-      <CartDrawer />
-
-      {/* Quick View Product Modal */}
-      <QuickViewModal />
-
-      {/* Floating WhatsApp Concierge */}
-      <WhatsAppButton />
+      {/* Storefront overlays */}
+      {!isAdminRoute && <CartDrawer />}
+      {!isAdminRoute && <QuickViewModal />}
+      {!isAdminRoute && <WhatsAppButton />}
     </div>
   );
 };

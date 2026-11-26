@@ -5,6 +5,7 @@ import { X, Plus, Minus, Trash2, ShoppingBag, ArrowRight, Sparkles, MessageCircl
 export const CartDrawer: React.FC = () => {
   const {
     cart,
+    siteSettings,
     isCartOpen,
     setIsCartOpen,
     removeFromCart,
@@ -23,8 +24,8 @@ export const CartDrawer: React.FC = () => {
 
   if (!isCartOpen) return null;
 
-  // Free delivery threshold in Addis Ababa is 3,000 ETB
-  const FREE_SHIPPING_THRESHOLD = 3000;
+  // Free delivery threshold configurable via Admin
+  const FREE_SHIPPING_THRESHOLD = siteSettings.freeShippingThresholdETB || 3000;
   const progressPercent = Math.min(100, Math.round((cartSubtotalETB / FREE_SHIPPING_THRESHOLD) * 100));
   const remainingForFree = Math.max(0, FREE_SHIPPING_THRESHOLD - cartSubtotalETB);
 
@@ -57,7 +58,8 @@ export const CartDrawer: React.FC = () => {
 
     const totalText = formatPrice(cartTotalETB);
     const msg = `Hello QALOS Botanical Care! I would like to place an order:%0A%0A${itemsText}%0A%0ATotal: ${totalText}%0A%0APlease let me know how to finalize payment and delivery. Thank you!`;
-    window.open(`https://wa.me/251959631562?text=${msg}`, '_blank');
+    const whatsappDigits = siteSettings.whatsappNumber.replace(/[^0-9]/g, '') || '251959631562';
+    window.open(`https://wa.me/${whatsappDigits}?text=${msg}`, '_blank');
   };
 
   return (

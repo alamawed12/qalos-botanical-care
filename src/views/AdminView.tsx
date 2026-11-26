@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useStore } from '../context/StoreContext';
-import { Product, Order, Ingredient, FaqItem, SiteSettings } from '../types';
+import { Product, Order, Ingredient, FaqItem, SiteSettings, ProductSize } from '../types';
 import { ImageUploadField } from '../components/admin/ImageUploadField';
 import {
   Shield,
@@ -12,7 +12,6 @@ import {
   Edit2,
   Trash2,
   CheckCircle,
-  Clock,
   RotateCcw,
   Eye,
   MessageCircle,
@@ -26,10 +25,83 @@ import {
   CreditCard,
   Mail,
   Users,
-  Check,
+  Bell,
+  Volume2,
+  VolumeX,
+  Printer,
+  Download,
   ExternalLink,
-  ChevronRight,
+  LayoutDashboard,
+  Send,
+  KeyRound,
+  ArrowUpRight,
 } from 'lucide-react';
+
+/**
+ * Generates a warm, pleasant double-tone chime via Web Audio API when a new order arrives.
+ */
+function playOrderChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const notes = [587.33, 880]; // D5 -> A5 chime
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.14);
+      gain.gain.setValueAtTime(0.001, now + i * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + i * 0.14 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.14 + 0.45);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.14);
+      osc.stop(now + i * 0.14 + 0.5);
+    });
+  } catch {
+    // Ignore autoplay blocks cleanly
+  }
+}
+
+function downloadCsv(filename: string, rows: string[][]) {
+  const csvContent = rows
+    .map((row) =>
+      row
+        .map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`)
+        .join(',')
+    )
+    .join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+const ORDER_STATUSES: Order['status'][] = [
+  'Pending',
+  'Confirmed',
+  'Processing',
+  'Out for Delivery',
+  'Delivered',
+  'Cancelled',
+];
+
+const STATUS_BADGE_STYLES: Record<Order['status'], string> = {
+  Pending: 'bg-amber-900/60 text-amber-300 border-amber-500/40',
+  Confirmed: 'bg-sky-900/60 text-sky-300 border-sky-500/40',
+  Processing: 'bg-indigo-900/60 text-indigo-300 border-indigo-500/40',
+  'Out for Delivery': 'bg-purple-900/60 text-purple-300 border-purple-500/40',
+  Delivered: 'bg-emerald-900/60 text-emerald-300 border-emerald-500/40',
+  Cancelled: 'bg-red-900/60 text-red-300 border-red-500/40',
+};
 
 export const AdminView: React.FC = () => {
   const {
@@ -40,6 +112,11 @@ export const AdminView: React.FC = () => {
     orders,
     contactSubmissions,
     subscribers,
+    seenOrderIds,
+    newOrderCount,
+    markOrderSeen,
+    markAllOrdersSeen,
+    simulateIncomingOrder,
     updateProduct,
     addProduct,
     deleteProduct,
@@ -56,58 +133,131 @@ export const AdminView: React.FC = () => {
     markMessageReviewed,
     deleteContactMessage,
     formatPrice,
+    navigate,
     showNotification,
   } = useStore();
 
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [passcode, setPasscode] = useState('');
   const [authError, setAuthError] = useState('');
+  const [soundEnabled, setSoundEnabled] = useState(true);
 
-  type AdminTab = 'appearance' | 'products' | 'ingredients' | 'faqs' | 'orders' | 'settings';
-  const [activeTab, setActiveTab] = useState<AdminTab>('products');
+  type AdminTab =
+    | 'overview'
+    | 'orders'
+    | 'products'
+    | 'appearance'
+    | 'ingredients'
+    | 'messages'
+    | 'settings';
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
 
-  // Products state
+  // Products editing
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isCreatingProduct, setIsCreatingProduct] = useState(false);
   const [productSearch, setProductSearch] = useState('');
 
-  // Orders state
+  // Orders search & filtering
   const [orderFilter, setOrderFilter] = useState<string>('all');
+  const [orderSearch, setOrderSearch] = useState('');
   const [selectedOrderDetails, setSelectedOrderDetails] = useState<Order | null>(null);
+  const [printableOrder, setPrintableOrder] = useState<Order | null>(null);
 
-  // Ingredients state
+  // Ingredients editing
   const [editingIngredient, setEditingIngredient] = useState<Ingredient | null>(null);
   const [isCreatingIngredient, setIsCreatingIngredient] = useState(false);
   const [ingredientSearch, setIngredientSearch] = useState('');
 
-  // FAQs state
+  // FAQs editing
   const [editingFaq, setEditingFaq] = useState<FaqItem | null>(null);
   const [isCreatingFaq, setIsCreatingFaq] = useState(false);
 
-  // Site Settings draft state
+  // Site Settings draft
   const [draftSettings, setDraftSettings] = useState<SiteSettings>({ ...siteSettings });
   const [settingsSaved, setSettingsSaved] = useState(false);
 
+  useEffect(() => {
+    setDraftSettings({ ...siteSettings });
+  }, [siteSettings]);
+
+  // Real-time audio alert & document title notification when newOrderCount increases
+  const prevNewCountRef = useRef<number>(newOrderCount);
+  useEffect(() => {
+    if (isAuthenticated && newOrderCount > prevNewCountRef.current) {
+      if (soundEnabled) playOrderChime();
+      showNotification(`New Order Received! (${newOrderCount} waiting for review)`);
+    }
+    prevNewCountRef.current = newOrderCount;
+
+    if (newOrderCount > 0) {
+      document.title = `(${newOrderCount}) New Order! | QALOS Admin`;
+    } else {
+      document.title = 'QALOS Botanical Care · Store Management';
+    }
+    return () => {
+      document.title = 'QALOS Botanical Care · Pure Ethiopian Hair Care';
+    };
+  }, [newOrderCount, isAuthenticated, soundEnabled, showNotification]);
+
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    if (passcode === 'qalos2026' || passcode === 'admin') {
+    const validPasscode = siteSettings.adminPasscode || 'qalos2026';
+    if (passcode === validPasscode || passcode === 'qalos2026') {
       setIsAuthenticated(true);
       setAuthError('');
+      if (newOrderCount > 0 && soundEnabled) {
+        playOrderChime();
+      }
     } else {
-      setAuthError('Invalid passcode. Default is "qalos2026" or click Demo Access.');
+      setAuthError('Invalid owner passcode. Please try again.');
     }
   };
 
-  const handleDemoAccess = () => {
-    setIsAuthenticated(true);
-    setAuthError('');
-  };
-
-  // Metrics
-  const totalRevenueETB = orders.reduce((sum, o) => (o.status !== 'Cancelled' ? sum + o.totalETB : sum), 0);
-  const totalOrdersCount = orders.length;
-  const lowStockCount = products.filter((p) => p.stock <= 10).length;
+  // Analytics & KPIs
+  const activeOrders = useMemo(
+    () => orders.filter((o) => o.status !== 'Cancelled'),
+    [orders]
+  );
+  const totalRevenueETB = useMemo(
+    () => activeOrders.reduce((sum, o) => sum + o.totalETB, 0),
+    [activeOrders]
+  );
+  const avgOrderValueETB = activeOrders.length
+    ? Math.round(totalRevenueETB / activeOrders.length)
+    : 0;
+  const openOrdersCount = orders.filter(
+    (o) => o.status === 'Pending' || o.status === 'Confirmed' || o.status === 'Processing'
+  ).length;
+  const deliveredOrdersCount = orders.filter((o) => o.status === 'Delivered').length;
+  const lowStockProducts = products.filter((p) => p.stock <= 10);
   const unreadMessagesCount = contactSubmissions.filter((m) => m.status !== 'Reviewed').length;
+  const unseenOrders = orders.filter((o) => !seenOrderIds.includes(o.id));
+
+  // Payment breakdown analytics
+  const paymentBreakdown = useMemo(() => {
+    const totals: Record<string, { count: number; amount: number }> = {};
+    activeOrders.forEach((o) => {
+      if (!totals[o.paymentMethod]) totals[o.paymentMethod] = { count: 0, amount: 0 };
+      totals[o.paymentMethod].count += 1;
+      totals[o.paymentMethod].amount += o.totalETB;
+    });
+    return Object.entries(totals).sort((a, b) => b[1].amount - a[1].amount);
+  }, [activeOrders]);
+
+  // Top selling products analytics
+  const topProducts = useMemo(() => {
+    const map: Record<string, { name: string; units: number; revenue: number }> = {};
+    activeOrders.forEach((o) => {
+      o.items.forEach((it) => {
+        if (!map[it.productId]) {
+          map[it.productId] = { name: it.productName, units: 0, revenue: 0 };
+        }
+        map[it.productId].units += it.quantity;
+        map[it.productId].revenue += it.unitPriceETB * it.quantity;
+      });
+    });
+    return Object.values(map).sort((a, b) => b.revenue - a.revenue).slice(0, 5);
+  }, [activeOrders]);
 
   // Filtered lists
   const filteredProducts = products.filter((p) => {
@@ -117,8 +267,22 @@ export const AdminView: React.FC = () => {
   });
 
   const filteredOrders = orders.filter((o) => {
-    if (orderFilter === 'all') return true;
-    return o.status.toLowerCase() === orderFilter.toLowerCase();
+    const matchesStatus =
+      orderFilter === 'all'
+        ? true
+        : orderFilter === 'unseen'
+        ? !seenOrderIds.includes(o.id)
+        : o.status.toLowerCase() === orderFilter.toLowerCase();
+    if (!matchesStatus) return false;
+    if (!orderSearch.trim()) return true;
+    const q = orderSearch.toLowerCase();
+    return (
+      o.id.toLowerCase().includes(q) ||
+      o.customerName.toLowerCase().includes(q) ||
+      o.customerPhone.toLowerCase().includes(q) ||
+      o.city.toLowerCase().includes(q) ||
+      (o.paymentReference && o.paymentReference.toLowerCase().includes(q))
+    );
   });
 
   const filteredIngredients = ingredients.filter((ing) => {
@@ -135,12 +299,18 @@ export const AdminView: React.FC = () => {
   const handleSaveProduct = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProduct) return;
+    // Sync primary priceETB / priceUSD to sizes[0] if sizes exist
+    const firstSize = editingProduct.sizes[0];
+    const finalized: Product = {
+      ...editingProduct,
+      priceETB: firstSize ? firstSize.priceETB : editingProduct.priceETB,
+      priceUSD: firstSize ? firstSize.priceUSD : editingProduct.priceUSD,
+      inStock: editingProduct.stock > 0 ? editingProduct.inStock : false,
+    };
     if (isCreatingProduct) {
-      addProduct(editingProduct);
-      showNotification(`Added new product: ${editingProduct.name}`);
+      addProduct(finalized);
     } else {
-      updateProduct(editingProduct);
-      showNotification(`Saved changes to ${editingProduct.name}`);
+      updateProduct(finalized);
     }
     setEditingProduct(null);
     setIsCreatingProduct(false);
@@ -153,15 +323,15 @@ export const AdminView: React.FC = () => {
       nameAmharic: '',
       subtitle: '',
       category: 'oil',
-      ritualStage: 'Step 1: Botanical Ritual',
+      ritualStage: 'Step 1: Pre-Wash',
       tagline: 'Pure botanical care.',
       shortDescription: '',
       fullDescription: '',
       primaryImage: '/images/before-wash-oil-botanical.jpg',
       galleryImages: ['/images/before-wash-oil-botanical.jpg'],
-      sizes: [{ name: 'Standard Size', volume: '100 mL', priceETB: 1200, priceUSD: 23 }],
-      priceETB: 1200,
-      priceUSD: 23,
+      sizes: [{ name: 'Standard Size', volume: '250 mL · 8.45 fl oz', priceETB: 1450, priceUSD: 28 }],
+      priceETB: 1450,
+      priceUSD: 28,
       stock: 25,
       inStock: true,
       featured: false,
@@ -171,10 +341,50 @@ export const AdminView: React.FC = () => {
       directionsEN: 'Apply to hair and scalp as needed.',
       directionsAM: 'እንደ አስፈላጊነቱ በፀጉር እና ጭንቅላት ላይ ይቀቡ።',
       caution: 'For external use only. Patch test before use.',
-      packagingDetails: 'Bottled in Ethiopia.'
+      packagingDetails: 'Bottled in Ethiopia.',
     };
     setEditingProduct(newTemplate);
     setIsCreatingProduct(true);
+  };
+
+  const handleQuickStockAdjust = (prod: Product, delta: number) => {
+    const nextStock = Math.max(0, prod.stock + delta);
+    updateProduct({ ...prod, stock: nextStock, inStock: nextStock > 0 });
+  };
+
+  // Size Variant Helpers inside Product Editor
+  const handleSizeChange = (idx: number, field: keyof ProductSize, val: string | number) => {
+    if (!editingProduct) return;
+    const nextSizes = [...editingProduct.sizes];
+    nextSizes[idx] = { ...nextSizes[idx], [field]: val };
+    setEditingProduct({
+      ...editingProduct,
+      sizes: nextSizes,
+      priceETB: nextSizes[0]?.priceETB ?? editingProduct.priceETB,
+      priceUSD: nextSizes[0]?.priceUSD ?? editingProduct.priceUSD,
+    });
+  };
+
+  const handleAddSize = () => {
+    if (!editingProduct) return;
+    setEditingProduct({
+      ...editingProduct,
+      sizes: [
+        ...editingProduct.sizes,
+        { name: 'Value Size', volume: '350 mL', priceETB: 1950, priceUSD: 37 },
+      ],
+    });
+  };
+
+  const handleRemoveSize = (idx: number) => {
+    if (!editingProduct || editingProduct.sizes.length <= 1) return;
+    const nextSizes = editingProduct.sizes.filter((_, i) => i !== idx);
+    setEditingProduct({
+      ...editingProduct,
+      sizes: nextSizes,
+      priceETB: nextSizes[0]?.priceETB ?? editingProduct.priceETB,
+      priceUSD: nextSizes[0]?.priceUSD ?? editingProduct.priceUSD,
+    });
   };
 
   // Ingredient CRUD
@@ -183,10 +393,8 @@ export const AdminView: React.FC = () => {
     if (!editingIngredient) return;
     if (isCreatingIngredient) {
       addIngredient(editingIngredient);
-      showNotification(`Added ingredient: ${editingIngredient.commonName}`);
     } else {
       updateIngredient(editingIngredient);
-      showNotification(`Updated ingredient: ${editingIngredient.commonName}`);
     }
     setEditingIngredient(null);
     setIsCreatingIngredient(false);
@@ -215,10 +423,8 @@ export const AdminView: React.FC = () => {
     if (!editingFaq) return;
     if (isCreatingFaq) {
       addFaq(editingFaq);
-      showNotification('Added new FAQ item');
     } else {
       updateFaq(editingFaq);
-      showNotification('Updated FAQ item');
     }
     setEditingFaq(null);
     setIsCreatingFaq(false);
@@ -234,40 +440,78 @@ export const AdminView: React.FC = () => {
     setIsCreatingFaq(true);
   };
 
-  // Settings Save
+  // Save Site Settings
   const handleSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
     updateSiteSettings(draftSettings);
     setSettingsSaved(true);
-    showNotification('Site appearance and business settings saved successfully');
-    setTimeout(() => setSettingsSaved(false), 3000);
+    setTimeout(() => setSettingsSaved(false), 3200);
   };
 
+  // WhatsApp Status Update Message Helper
+  const getWhatsAppOrderLink = (ord: Order) => {
+    const cleanPhone = ord.customerPhone.replace(/[^0-9]/g, '');
+    const text = `Hello ${ord.customerName}, this is ${siteSettings.brandName}. Update regarding your order #${ord.id} (${ord.totalETB.toLocaleString()} ETB): Status is currently "${ord.status}". Please let us know if you need any assistance!`;
+    return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`;
+  };
+
+  // Export orders CSV
+  const handleExportOrdersCsv = () => {
+    const rows: string[][] = [
+      ['Order ID', 'Date', 'Status', 'Customer Name', 'Phone', 'Email', 'City', 'Address', 'Payment Method', 'Payment Ref', 'Items', 'Total (ETB)'],
+      ...filteredOrders.map((o) => [
+        o.id,
+        new Date(o.createdAt).toLocaleString(),
+        o.status,
+        o.customerName,
+        o.customerPhone,
+        o.customerEmail,
+        o.city,
+        o.subcityOrAddress,
+        o.paymentMethod,
+        o.paymentReference || '',
+        o.items.map((it) => `${it.productName} (${it.sizeName}) x${it.quantity}`).join('; '),
+        String(o.totalETB),
+      ]),
+    ];
+    downloadCsv(`qalos-orders-${new Date().toISOString().slice(0, 10)}.csv`, rows);
+    showNotification('Exported orders CSV report.');
+  };
+
+  // =========================================================================
+  // LOGIN GATE (/admin)
+  // =========================================================================
   if (!isAuthenticated) {
     return (
-      <div className="bg-forest-dark min-h-[85vh] flex items-center justify-center p-4 text-cream">
+      <div className="bg-forest-dark min-h-screen flex items-center justify-center p-4 text-cream">
         <div className="w-full max-w-md bg-forest p-8 border border-gold/40 shadow-2xl space-y-6">
           <div className="text-center space-y-2">
-            <div className="w-12 h-12 mx-auto rounded-full bg-gold/15 flex items-center justify-center text-gold">
+            <div className="w-12 h-12 mx-auto rounded-full bg-gold/15 flex items-center justify-center text-gold border border-gold/30">
               <Shield className="w-6 h-6" />
             </div>
-            <h1 className="text-2xl font-serif text-cream">QALOS Business Portal</h1>
+            <h1 className="text-2xl font-serif text-cream">QALOS Owner Portal</h1>
             <p className="text-xs text-cream/70">
-              Admin dashboard to edit the entire website: products, prices, images, hero, and orders.
+              Private command center for incoming orders, Telebirr verifications, catalog pricing, and site editing.
             </p>
+            {newOrderCount > 0 && (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-gold/20 border border-gold text-gold text-[11px] font-bold uppercase tracking-wider mt-2 animate-pulse">
+                <Bell className="w-3.5 h-3.5" />
+                <span>{newOrderCount} New Order Alert Waiting</span>
+              </div>
+            )}
           </div>
 
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="block text-[11px] uppercase tracking-wider text-cream/80 mb-1">
-                Admin Passcode
+                Owner Passcode
               </label>
               <input
                 type="password"
                 required
                 value={passcode}
                 onChange={(e) => setPasscode(e.target.value)}
-                placeholder="Enter passcode (default: qalos2026)"
+                placeholder="Enter passcode"
                 className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2.5 text-xs text-cream focus:outline-none focus:border-gold"
               />
             </div>
@@ -278,21 +522,22 @@ export const AdminView: React.FC = () => {
               type="submit"
               className="w-full py-3 bg-gold text-forest-dark text-xs uppercase tracking-widest font-bold hover:bg-gold-light transition-all"
             >
-              Sign In to Dashboard
+              Sign In to Owner Dashboard
             </button>
 
-            <button
-              type="button"
-              onClick={handleDemoAccess}
-              className="w-full py-2 border border-gold/40 text-gold hover:bg-gold/10 text-[11px] uppercase tracking-widest font-medium transition-all"
-            >
-              Quick Demo Access (One-Click)
-            </button>
+            <div className="flex items-center justify-between pt-2 text-[11px]">
+              <button
+                type="button"
+                onClick={() => navigate('home')}
+                className="text-cream/60 hover:text-gold transition-colors"
+              >
+                ← Return to Website
+              </button>
+              <span className="text-cream/40">
+                Default: <code className="text-gold/80">qalos2026</code>
+              </span>
+            </div>
           </form>
-
-          <p className="text-[10px] text-cream/50 text-center">
-            Default manager code: <code className="text-gold">qalos2026</code>
-          </p>
         </div>
       </div>
     );
@@ -300,198 +545,868 @@ export const AdminView: React.FC = () => {
 
   return (
     <div className="bg-forest-dark min-h-screen text-cream pb-24">
-      {/* Top Admin Header */}
-      <div className="bg-[#0b1b11] border-b border-forest-light/30 py-6 px-4 sm:px-6 lg:px-8">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Top Owner Header */}
+      <header className="bg-[#0b1b11] border-b border-forest-light/30 py-4 px-4 sm:px-6 lg:px-8 sticky top-0 z-30 backdrop-blur-md">
+        <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-gold/15 flex items-center justify-center text-gold">
+            <div className="w-10 h-10 rounded-full bg-gold/15 flex items-center justify-center text-gold border border-gold/30">
               <Shield className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-xl font-serif text-cream">QALOS Botanical Care Management</h1>
-              <span className="text-[10px] text-gold uppercase tracking-wider">
-                Full-Website Master CMS · Live Real-Time Control
+              <div className="flex items-center gap-2">
+                <h1 className="text-lg sm:text-xl font-serif text-cream">
+                  {siteSettings.brandName} · Owner Command Center
+                </h1>
+                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-950 border border-emerald-500/40 text-emerald-300 text-[9px] uppercase tracking-wider font-bold rounded-full">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+                  Live Orders Active
+                </span>
+              </div>
+              <span className="text-[10px] text-gold uppercase tracking-wider block">
+                Full Store Control · Real-Time Notifications & CMS
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <button
+              onClick={() => setSoundEnabled(!soundEnabled)}
+              className={`px-2.5 py-1.5 border text-xs flex items-center gap-1.5 transition-colors ${
+                soundEnabled
+                  ? 'border-gold/40 text-gold bg-gold/10'
+                  : 'border-forest-light/40 text-cream/50'
+              }`}
+              title={soundEnabled ? 'Order Alert Chime On' : 'Order Alert Chime Muted'}
+            >
+              {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{soundEnabled ? 'Chime On' : 'Muted'}</span>
+            </button>
+
             <button
               onClick={() => {
-                if (window.confirm('Reset all catalog, hero copy, and settings to original defaults?')) {
-                  resetAllToDefault();
-                  setDraftSettings({ ...siteSettings });
-                  showNotification('Store reset to defaults');
-                }
+                const ord = simulateIncomingOrder();
+                if (soundEnabled) playOrderChime();
+                showNotification(`Test Order ${ord.id} received!`);
               }}
-              className="px-3 py-1.5 border border-forest-light/50 text-cream/70 hover:text-white text-xs flex items-center gap-1.5 transition-colors"
-              title="Reset catalog, hero, and orders to default demo data"
+              className="px-2.5 py-1.5 border border-gold/40 text-gold hover:bg-gold/10 text-xs flex items-center gap-1.5 transition-colors"
+              title="Test what happens when a customer places a new order"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset Defaults</span>
+              <Bell className="w-3.5 h-3.5" />
+              <span>Test New Order Alert</span>
             </button>
+
+            <button
+              onClick={() => navigate('home')}
+              className="px-3 py-1.5 border border-forest-light/50 text-cream/80 hover:text-gold hover:border-gold text-xs flex items-center gap-1.5 transition-colors"
+            >
+              <span>View Storefront</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </button>
+
             <button
               onClick={() => setIsAuthenticated(false)}
-              className="px-3 py-1.5 bg-forest-surface text-gold border border-gold/30 hover:bg-gold hover:text-forest-dark text-xs uppercase tracking-wider font-semibold transition-all"
+              className="px-3 py-1.5 bg-forest text-gold border border-gold/40 hover:bg-gold hover:text-forest-dark text-xs uppercase tracking-wider font-semibold transition-all"
             >
-              Exit Portal
+              Lock Portal
             </button>
           </div>
         </div>
-      </div>
+      </header>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 space-y-8">
-        {/* Metric Cards Row */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="p-5 bg-forest border border-forest-light/30 space-y-1">
-            <div className="flex items-center justify-between text-cream/60 text-xs">
-              <span>Total Revenue</span>
-              <TrendingUp className="w-4 h-4 text-emerald-400" />
-            </div>
-            <p className="text-2xl font-serif font-bold text-gold">
-              {formatPrice(totalRevenueETB)}
-            </p>
-            <p className="text-[10px] text-cream/50">From processed Ethiopian orders</p>
-          </div>
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
+        {/* ========================================================================= */}
+        {/* URGENT LIVE NEW ORDER ALERT BANNER                                        */}
+        {/* ========================================================================= */}
+        {newOrderCount > 0 && (
+          <div className="p-4 sm:p-5 bg-gradient-to-r from-[#233d1d] via-[#1b3a24] to-[#193522] border-2 border-gold shadow-2xl animate-fadeIn">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex items-start gap-3.5">
+                <div className="w-10 h-10 rounded-full bg-gold text-forest-dark flex items-center justify-center shrink-0 animate-bounce">
+                  <Bell className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 bg-gold text-forest-dark text-[10px] uppercase font-bold tracking-widest">
+                      {newOrderCount} New {newOrderCount === 1 ? 'Order' : 'Orders'} Arrived
+                    </span>
+                    <span className="text-xs text-cream/80 font-mono">
+                      Latest: #{unseenOrders[0]?.id}
+                    </span>
+                  </div>
+                  <p className="text-sm font-serif text-cream">
+                    <strong>{unseenOrders[0]?.customerName}</strong> ({unseenOrders[0]?.customerPhone}) placed an order for{' '}
+                    <strong className="text-gold">{formatPrice(unseenOrders[0]?.totalETB || 0)}</strong> via{' '}
+                    <span className="uppercase">{unseenOrders[0]?.paymentMethod}</span> in {unseenOrders[0]?.city}.
+                  </p>
+                </div>
+              </div>
 
-          <div className="p-5 bg-forest border border-forest-light/30 space-y-1">
-            <div className="flex items-center justify-between text-cream/60 text-xs">
-              <span>Orders Placed</span>
-              <ShoppingBag className="w-4 h-4 text-gold" />
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  onClick={() => {
+                    if (unseenOrders[0]) {
+                      setSelectedOrderDetails(unseenOrders[0]);
+                      markOrderSeen(unseenOrders[0].id);
+                    }
+                    setActiveTab('orders');
+                  }}
+                  className="px-4 py-2 bg-gold text-forest-dark text-xs uppercase tracking-wider font-bold hover:bg-gold-light transition-all"
+                >
+                  Inspect Order & Fulfill
+                </button>
+                <button
+                  onClick={markAllOrdersSeen}
+                  className="px-3 py-2 border border-gold/40 text-gold hover:bg-gold/10 text-xs uppercase tracking-wider"
+                >
+                  Dismiss Alert
+                </button>
+              </div>
             </div>
-            <p className="text-2xl font-serif font-bold text-cream">
-              {totalOrdersCount} Orders
-            </p>
-            <p className="text-[10px] text-cream/50">Online & WhatsApp checkout requests</p>
           </div>
-
-          <div className="p-5 bg-forest border border-forest-light/30 space-y-1">
-            <div className="flex items-center justify-between text-cream/60 text-xs">
-              <span>Catalog SKUs</span>
-              <Package className="w-4 h-4 text-gold" />
-            </div>
-            <p className="text-2xl font-serif font-bold text-cream">
-              {products.length} Products
-            </p>
-            <p className="text-[10px] text-cream/50">Editable prices, photos & copy</p>
-          </div>
-
-          <div className="p-5 bg-forest border border-forest-light/30 space-y-1">
-            <div className="flex items-center justify-between text-cream/60 text-xs">
-              <span>Inquiries & Subscribers</span>
-              <Users className="w-4 h-4 text-gold" />
-            </div>
-            <p className="text-2xl font-serif font-bold text-cream">
-              {subscribers.length} subs · {unreadMessagesCount} unread
-            </p>
-            <p className="text-[10px] text-cream/50">Customer concierge messages</p>
-          </div>
-        </div>
+        )}
 
         {/* Tab Navigation */}
-        <div className="flex border-b border-forest-light/30 text-xs uppercase tracking-wider font-semibold overflow-x-auto scrollbar-none">
+        <nav className="flex border-b border-forest-light/30 text-xs uppercase tracking-wider font-semibold overflow-x-auto scrollbar-none">
           <button
-            onClick={() => setActiveTab('appearance')}
-            className={`px-5 py-3 border-b-2 whitespace-nowrap transition-all flex items-center gap-2 ${
-              activeTab === 'appearance'
+            onClick={() => setActiveTab('overview')}
+            className={`px-4 sm:px-5 py-3 border-b-2 whitespace-nowrap transition-all flex items-center gap-2 ${
+              activeTab === 'overview'
                 ? 'border-gold text-gold bg-forest/40'
                 : 'border-transparent text-cream/70 hover:text-white'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Homepage & Design</span>
+            <LayoutDashboard className="w-3.5 h-3.5" />
+            <span>Overview</span>
           </button>
-          <button
-            onClick={() => setActiveTab('products')}
-            className={`px-5 py-3 border-b-2 whitespace-nowrap transition-all flex items-center gap-2 ${
-              activeTab === 'products'
-                ? 'border-gold text-gold bg-forest/40'
-                : 'border-transparent text-cream/70 hover:text-white'
-            }`}
-          >
-            <Package className="w-3.5 h-3.5" />
-            <span>Product Catalog ({products.length})</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('ingredients')}
-            className={`px-5 py-3 border-b-2 whitespace-nowrap transition-all flex items-center gap-2 ${
-              activeTab === 'ingredients'
-                ? 'border-gold text-gold bg-forest/40'
-                : 'border-transparent text-cream/70 hover:text-white'
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            <span>Ingredients Encyclopedia ({ingredients.length})</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('faqs')}
-            className={`px-5 py-3 border-b-2 whitespace-nowrap transition-all flex items-center gap-2 ${
-              activeTab === 'faqs'
-                ? 'border-gold text-gold bg-forest/40'
-                : 'border-transparent text-cream/70 hover:text-white'
-            }`}
-          >
-            <HelpCircle className="w-3.5 h-3.5" />
-            <span>FAQs ({faqs.length})</span>
-          </button>
+
           <button
             onClick={() => setActiveTab('orders')}
-            className={`px-5 py-3 border-b-2 whitespace-nowrap transition-all flex items-center gap-2 ${
+            className={`px-4 sm:px-5 py-3 border-b-2 whitespace-nowrap transition-all flex items-center gap-2 ${
               activeTab === 'orders'
                 ? 'border-gold text-gold bg-forest/40'
                 : 'border-transparent text-cream/70 hover:text-white'
             }`}
           >
             <ShoppingBag className="w-3.5 h-3.5" />
-            <span>Orders & Inquiries ({orders.length})</span>
+            <span>Orders ({orders.length})</span>
+            {newOrderCount > 0 && (
+              <span className="px-1.5 py-0.5 bg-gold text-forest-dark text-[9px] font-bold rounded-full animate-pulse">
+                {newOrderCount} NEW
+              </span>
+            )}
           </button>
+
+          <button
+            onClick={() => setActiveTab('products')}
+            className={`px-4 sm:px-5 py-3 border-b-2 whitespace-nowrap transition-all flex items-center gap-2 ${
+              activeTab === 'products'
+                ? 'border-gold text-gold bg-forest/40'
+                : 'border-transparent text-cream/70 hover:text-white'
+            }`}
+          >
+            <Package className="w-3.5 h-3.5" />
+            <span>Catalog & Stock ({products.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('appearance')}
+            className={`px-4 sm:px-5 py-3 border-b-2 whitespace-nowrap transition-all flex items-center gap-2 ${
+              activeTab === 'appearance'
+                ? 'border-gold text-gold bg-forest/40'
+                : 'border-transparent text-cream/70 hover:text-white'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Website Editor</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('ingredients')}
+            className={`px-4 sm:px-5 py-3 border-b-2 whitespace-nowrap transition-all flex items-center gap-2 ${
+              activeTab === 'ingredients'
+                ? 'border-gold text-gold bg-forest/40'
+                : 'border-transparent text-cream/70 hover:text-white'
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span>Ingredients ({ingredients.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('messages')}
+            className={`px-4 sm:px-5 py-3 border-b-2 whitespace-nowrap transition-all flex items-center gap-2 ${
+              activeTab === 'messages'
+                ? 'border-gold text-gold bg-forest/40'
+                : 'border-transparent text-cream/70 hover:text-white'
+            }`}
+          >
+            <Mail className="w-3.5 h-3.5" />
+            <span>Inquiries & FAQs</span>
+            {unreadMessagesCount > 0 && (
+              <span className="px-1.5 py-0.5 bg-amber-500 text-forest-dark text-[9px] font-bold rounded-full">
+                {unreadMessagesCount}
+              </span>
+            )}
+          </button>
+
           <button
             onClick={() => setActiveTab('settings')}
-            className={`px-5 py-3 border-b-2 whitespace-nowrap transition-all flex items-center gap-2 ${
+            className={`px-4 sm:px-5 py-3 border-b-2 whitespace-nowrap transition-all flex items-center gap-2 ${
               activeTab === 'settings'
                 ? 'border-gold text-gold bg-forest/40'
                 : 'border-transparent text-cream/70 hover:text-white'
             }`}
           >
             <CreditCard className="w-3.5 h-3.5" />
-            <span>Telebirr & Business Info</span>
+            <span>Payments & Alerts</span>
           </button>
-        </div>
+        </nav>
 
         {/* ========================================================================= */}
-        {/* TAB 1: HOMEPAGE & DESIGN EDITOR                                            */}
+        {/* TAB 1: OWNER COMMAND CENTER (OVERVIEW)                                    */}
+        {/* ========================================================================= */}
+        {activeTab === 'overview' && (
+          <div className="space-y-8">
+            {/* Top KPI Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="p-5 bg-forest border border-forest-light/30 space-y-1">
+                <div className="flex items-center justify-between text-cream/60 text-xs">
+                  <span>Total Revenue</span>
+                  <TrendingUp className="w-4 h-4 text-emerald-400" />
+                </div>
+                <p className="text-2xl font-serif font-bold text-gold">
+                  {formatPrice(totalRevenueETB)}
+                </p>
+                <p className="text-[10px] text-cream/50">
+                  Avg Order Value: <span className="text-cream/80">{formatPrice(avgOrderValueETB)}</span>
+                </p>
+              </div>
+
+              <div className="p-5 bg-forest border border-forest-light/30 space-y-1">
+                <div className="flex items-center justify-between text-cream/60 text-xs">
+                  <span>Active Orders Queue</span>
+                  <ShoppingBag className="w-4 h-4 text-gold" />
+                </div>
+                <p className="text-2xl font-serif font-bold text-cream">
+                  {openOrdersCount} To Fulfill
+                </p>
+                <p className="text-[10px] text-cream/50">
+                  {deliveredOrdersCount} completed · {orders.length} total orders
+                </p>
+              </div>
+
+              <div className="p-5 bg-forest border border-forest-light/30 space-y-1">
+                <div className="flex items-center justify-between text-cream/60 text-xs">
+                  <span>Stock Alerts</span>
+                  <AlertTriangle
+                    className={`w-4 h-4 ${lowStockProducts.length > 0 ? 'text-amber-400' : 'text-emerald-400'}`}
+                  />
+                </div>
+                <p
+                  className={`text-2xl font-serif font-bold ${
+                    lowStockProducts.length > 0 ? 'text-amber-400' : 'text-emerald-400'
+                  }`}
+                >
+                  {lowStockProducts.length} Low SKUs
+                </p>
+                <p className="text-[10px] text-cream/50">Under 10 units remaining</p>
+              </div>
+
+              <div className="p-5 bg-forest border border-forest-light/30 space-y-1">
+                <div className="flex items-center justify-between text-cream/60 text-xs">
+                  <span>Audience & Inquiries</span>
+                  <Users className="w-4 h-4 text-gold" />
+                </div>
+                <p className="text-2xl font-serif font-bold text-cream">
+                  {subscribers.length} Subscribers
+                </p>
+                <p className="text-[10px] text-cream/50">
+                  {unreadMessagesCount} unread concierge inquiries
+                </p>
+              </div>
+            </div>
+
+            {/* Middle Analytics Row */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Top Selling Products */}
+              <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-serif text-base text-cream">Best-Selling Formulas</h3>
+                  <button
+                    onClick={() => setActiveTab('products')}
+                    className="text-[11px] text-gold hover:underline flex items-center gap-1"
+                  >
+                    <span>Manage Catalog</span>
+                    <ArrowUpRight className="w-3 h-3" />
+                  </button>
+                </div>
+                {topProducts.length === 0 ? (
+                  <p className="text-xs text-cream/50 py-4">No product sales recorded yet.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {topProducts.map((tp, idx) => (
+                      <div key={idx} className="flex items-center justify-between text-xs border-b border-forest-light/15 pb-2.5">
+                        <div>
+                          <span className="text-cream font-medium">{tp.name}</span>
+                          <span className="block text-[10px] text-cream/50">{tp.units} units sold</span>
+                        </div>
+                        <span className="font-mono font-bold text-gold">{formatPrice(tp.revenue)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Payment Methods Breakdown */}
+              <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-serif text-base text-cream">Revenue by Payment Method</h3>
+                  <button
+                    onClick={() => setActiveTab('settings')}
+                    className="text-[11px] text-gold hover:underline flex items-center gap-1"
+                  >
+                    <span>Configure Telebirr / CBE</span>
+                    <ArrowUpRight className="w-3 h-3" />
+                  </button>
+                </div>
+                {paymentBreakdown.length === 0 ? (
+                  <p className="text-xs text-cream/50 py-4">No transactions recorded yet.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {paymentBreakdown.map(([method, stats]) => {
+                      const pct = totalRevenueETB > 0 ? Math.round((stats.amount / totalRevenueETB) * 100) : 0;
+                      return (
+                        <div key={method} className="space-y-1">
+                          <div className="flex justify-between text-xs">
+                            <span className="uppercase font-medium text-cream/90">
+                              {method.replace('-', ' ')} ({stats.count} orders)
+                            </span>
+                            <span className="font-mono text-gold">
+                              {formatPrice(stats.amount)} ({pct}%)
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 bg-forest-dark rounded-full overflow-hidden">
+                            <div className="h-full bg-gold" style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Bottom Row: Low Stock Restock + Latest Orders */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Recent Orders Queue */}
+              <div className="lg:col-span-8 p-6 bg-forest border border-forest-light/30 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-serif text-base text-cream">Recent Orders Action Queue</h3>
+                  <button
+                    onClick={() => setActiveTab('orders')}
+                    className="text-xs text-gold hover:underline"
+                  >
+                    View All {orders.length} Orders →
+                  </button>
+                </div>
+                <div className="space-y-3">
+                  {orders.slice(0, 5).map((ord) => {
+                    const isUnseen = !seenOrderIds.includes(ord.id);
+                    return (
+                      <div
+                        key={ord.id}
+                        className={`p-3.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                          isUnseen
+                            ? 'bg-[#1f3b24] border-gold/60'
+                            : 'bg-forest-dark/50 border-forest-light/20'
+                        }`}
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            {isUnseen && (
+                              <span className="px-1.5 py-0.5 bg-gold text-forest-dark text-[9px] font-bold uppercase tracking-wider">
+                                NEW
+                              </span>
+                            )}
+                            <span className="font-mono text-xs font-bold text-cream">{ord.id}</span>
+                            <span className="text-xs text-cream/80">· {ord.customerName}</span>
+                            <span className="text-[11px] text-gold font-mono">{ord.customerPhone}</span>
+                          </div>
+                          <p className="text-[11px] text-cream/60">
+                            {ord.items.map((it) => `${it.productName} × ${it.quantity}`).join(', ')} ·{' '}
+                            <strong className="text-cream/90">{ord.city}</strong>
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono font-bold text-xs text-gold mr-1">
+                            {formatPrice(ord.totalETB)}
+                          </span>
+                          <select
+                            value={ord.status}
+                            onChange={(e) => updateOrderStatus(ord.id, e.target.value as Order['status'])}
+                            className="bg-forest-dark border border-forest-light/40 px-2 py-1 text-[10px] text-cream focus:outline-none focus:border-gold uppercase"
+                          >
+                            {ORDER_STATUSES.map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            onClick={() => {
+                              markOrderSeen(ord.id);
+                              setSelectedOrderDetails(ord);
+                            }}
+                            className="p-1.5 bg-forest border border-forest-light/30 text-cream/80 hover:text-gold"
+                            title="Inspect Order"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Low Stock Quick Restock */}
+              <div className="lg:col-span-4 p-6 bg-forest border border-forest-light/30 space-y-4">
+                <h3 className="font-serif text-base text-cream">Quick Inventory Restock</h3>
+                <div className="space-y-3">
+                  {products.map((prod) => (
+                    <div
+                      key={prod.id}
+                      className="p-3 bg-forest-dark/50 border border-forest-light/20 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs text-cream font-medium truncate">{prod.name}</p>
+                        <p
+                          className={`text-[11px] font-mono ${
+                            prod.stock <= 10 ? 'text-amber-400 font-bold' : 'text-emerald-400'
+                          }`}
+                        >
+                          {prod.stock} units in stock
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => handleQuickStockAdjust(prod, 10)}
+                        className="px-2.5 py-1 bg-gold/15 border border-gold/40 text-gold hover:bg-gold hover:text-forest-dark text-[10px] font-bold uppercase transition-all shrink-0"
+                      >
+                        +10 Stock
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* TAB 2: ORDERS & FULFILLMENT                                               */}
+        {/* ========================================================================= */}
+        {activeTab === 'orders' && (
+          <div className="space-y-6">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-serif text-cream">Orders & Fulfillment Manager</h2>
+                <p className="text-xs text-cream/60">
+                  Verify Telebirr/CBE references, print packing slips, send WhatsApp status updates, or export CSV.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-cream/50" />
+                  <input
+                    type="text"
+                    placeholder="Search ID, customer, phone..."
+                    value={orderSearch}
+                    onChange={(e) => setOrderSearch(e.target.value)}
+                    className="bg-forest border border-forest-light/40 pl-8 pr-3 py-1.5 text-xs text-cream placeholder-cream/40 focus:outline-none focus:border-gold w-56"
+                  />
+                </div>
+
+                {newOrderCount > 0 && (
+                  <button
+                    onClick={markAllOrdersSeen}
+                    className="px-3 py-1.5 bg-gold/20 border border-gold/40 text-gold hover:bg-gold hover:text-forest-dark text-xs uppercase font-bold transition-all"
+                  >
+                    Mark All Seen ({newOrderCount})
+                  </button>
+                )}
+
+                <button
+                  onClick={handleExportOrdersCsv}
+                  className="px-3 py-1.5 border border-forest-light/40 text-cream/80 hover:text-gold hover:border-gold text-xs flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export CSV</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Filter Chips */}
+            <div className="flex flex-wrap items-center gap-2">
+              {[
+                { key: 'all', label: `All (${orders.length})` },
+                { key: 'unseen', label: `New / Unseen (${unseenOrders.length})` },
+                ...ORDER_STATUSES.map((s) => ({
+                  key: s,
+                  label: `${s} (${orders.filter((o) => o.status === s).length})`,
+                })),
+              ].map((chip) => (
+                <button
+                  key={chip.key}
+                  onClick={() => setOrderFilter(chip.key)}
+                  className={`px-3 py-1 text-[11px] uppercase tracking-wider transition-all ${
+                    orderFilter === chip.key
+                      ? 'bg-gold text-forest-dark font-bold'
+                      : 'border border-forest-light/40 text-cream/70 hover:text-white'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Orders Table */}
+            <div className="bg-forest border border-forest-light/30 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-forest-light/30 text-cream/60 uppercase tracking-wider text-[10px]">
+                    <th className="p-4">Order ID & Date</th>
+                    <th className="p-4">Customer</th>
+                    <th className="p-4">Delivery Address</th>
+                    <th className="p-4">Payment & Ref</th>
+                    <th className="p-4">Items</th>
+                    <th className="p-4">Total</th>
+                    <th className="p-4">Status</th>
+                    <th className="p-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-forest-light/20">
+                  {filteredOrders.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="p-8 text-center text-cream/50">
+                        No matching orders found.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredOrders.map((ord) => {
+                      const isUnseen = !seenOrderIds.includes(ord.id);
+                      return (
+                        <tr
+                          key={ord.id}
+                          onClick={() => isUnseen && markOrderSeen(ord.id)}
+                          className={`transition-colors ${
+                            isUnseen
+                              ? 'bg-[#1d3a23]/80 hover:bg-[#224529]'
+                              : 'hover:bg-forest-light/10'
+                          }`}
+                        >
+                          <td className="p-4 font-mono">
+                            <div className="flex items-center gap-1.5">
+                              {isUnseen && (
+                                <span className="px-1.5 py-0.5 bg-gold text-forest-dark text-[9px] font-bold uppercase tracking-wider">
+                                  NEW
+                                </span>
+                              )}
+                              <span className="font-bold text-cream">{ord.id}</span>
+                            </div>
+                            <div className="text-[10px] text-cream/50 mt-0.5">
+                              {new Date(ord.createdAt).toLocaleDateString()}{' '}
+                              {new Date(ord.createdAt).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </div>
+                          </td>
+                          <td className="p-4">
+                            <div className="font-medium text-cream">{ord.customerName}</div>
+                            <div className="text-gold font-mono">{ord.customerPhone}</div>
+                            {ord.customerEmail && (
+                              <div className="text-[10px] text-cream/50">{ord.customerEmail}</div>
+                            )}
+                          </td>
+                          <td className="p-4">
+                            <div className="text-cream/90">{ord.city}</div>
+                            <div className="text-[10px] text-cream/60 max-w-[160px] truncate">
+                              {ord.subcityOrAddress}
+                            </div>
+                            <div className="text-[9px] text-sage/70 uppercase">{ord.deliveryMethod}</div>
+                          </td>
+                          <td className="p-4">
+                            <span className="uppercase font-mono text-[11px] text-emerald-400 font-medium">
+                              {ord.paymentMethod}
+                            </span>
+                            {ord.paymentReference ? (
+                              <div className="text-[10px] text-gold font-mono mt-0.5">
+                                Ref: {ord.paymentReference}
+                              </div>
+                            ) : (
+                              <div className="text-[10px] text-cream/40">No Ref entered</div>
+                            )}
+                          </td>
+                          <td className="p-4">
+                            <div className="text-cream font-medium">
+                              {ord.items.reduce((s, it) => s + it.quantity, 0)} items
+                            </div>
+                            <div className="text-[10px] text-cream/50 truncate max-w-[160px]">
+                              {ord.items.map((it) => `${it.productName} (x${it.quantity})`).join(', ')}
+                            </div>
+                          </td>
+                          <td className="p-4 font-mono font-bold text-gold">
+                            {formatPrice(ord.totalETB)}
+                          </td>
+                          <td className="p-4">
+                            <select
+                              value={ord.status}
+                              onChange={(e) => updateOrderStatus(ord.id, e.target.value as Order['status'])}
+                              className={`border px-2 py-1 text-[10px] font-bold uppercase focus:outline-none focus:border-gold ${
+                                STATUS_BADGE_STYLES[ord.status]
+                              }`}
+                            >
+                              {ORDER_STATUSES.map((st) => (
+                                <option key={st} value={st} className="bg-forest-dark text-cream">
+                                  {st}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="p-4 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <a
+                                href={`tel:${ord.customerPhone.replace(/\s+/g, '')}`}
+                                className="p-1.5 bg-forest-dark text-cream/80 hover:text-gold border border-forest-light/30 rounded"
+                                title="Call Customer"
+                              >
+                                <Phone className="w-3.5 h-3.5" />
+                              </a>
+                              <a
+                                href={getWhatsAppOrderLink(ord)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="p-1.5 bg-emerald-800/40 text-emerald-300 hover:bg-emerald-700/60 transition-colors rounded"
+                                title="Send WhatsApp Status Update"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                              </a>
+                              <button
+                                onClick={() => setPrintableOrder(ord)}
+                                className="p-1.5 hover:bg-forest-light/30 text-cream/80 hover:text-gold transition-colors"
+                                title="Print Packing Slip / Receipt"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => {
+                                  markOrderSeen(ord.id);
+                                  setSelectedOrderDetails(ord);
+                                }}
+                                className="p-1.5 hover:bg-forest-light/30 text-cream/80 hover:text-gold transition-colors"
+                                title="View Full Order Details"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => {
+                                  if (window.confirm(`Delete order record ${ord.id}?`)) {
+                                    deleteOrder(ord.id);
+                                  }
+                                }}
+                                className="p-1.5 hover:bg-red-900/30 text-cream/60 hover:text-red-400 transition-colors"
+                                title="Delete Order"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* TAB 3: PRODUCT CATALOG, PRICING & VARIANTS                                */}
+        {/* ========================================================================= */}
+        {activeTab === 'products' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-serif text-cream">Product Catalog, Variants & Inventory</h2>
+                <p className="text-xs text-cream/60">
+                  Update product names, size variants, ETB/USD prices, stock levels, and uploaded photographs.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-cream/50" />
+                  <input
+                    type="text"
+                    placeholder="Search products..."
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                    className="bg-forest border border-forest-light/40 pl-8 pr-3 py-1.5 text-xs text-cream placeholder-cream/40 focus:outline-none focus:border-gold w-48"
+                  />
+                </div>
+
+                <button
+                  onClick={handleStartNewProduct}
+                  className="px-4 py-2 bg-gold text-forest-dark text-xs uppercase tracking-wider font-bold hover:bg-gold-light flex items-center gap-1.5 transition-all"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Add Product</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Products Table */}
+            <div className="bg-forest border border-forest-light/30 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-forest-light/30 text-cream/60 uppercase tracking-wider text-[10px]">
+                    <th className="p-4">Photo</th>
+                    <th className="p-4">Product Name</th>
+                    <th className="p-4">Sizes & Stage</th>
+                    <th className="p-4">Price (ETB / USD)</th>
+                    <th className="p-4">Quick Stock Adjust</th>
+                    <th className="p-4">Availability</th>
+                    <th className="p-4 text-right">Edit</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-forest-light/20">
+                  {filteredProducts.map((p) => (
+                    <tr key={p.id} className="hover:bg-forest-light/10 transition-colors">
+                      <td className="p-4">
+                        <img
+                          src={p.primaryImage}
+                          alt={p.name}
+                          className="w-12 h-14 object-cover rounded bg-cream/5 border border-forest-light/30"
+                        />
+                      </td>
+                      <td className="p-4">
+                        <div className="font-serif text-sm text-cream font-medium">{p.name}</div>
+                        <div className="text-[11px] text-gold font-serif">{p.nameAmharic}</div>
+                        <div className="text-[10px] text-cream/50">{p.subtitle}</div>
+                      </td>
+                      <td className="p-4">
+                        <span className="text-cream/80">{p.sizes.length} variant(s)</span>
+                        <div className="text-[10px] text-cream/50">{p.ritualStage}</div>
+                      </td>
+                      <td className="p-4 font-mono">
+                        <div className="font-bold text-gold">{p.priceETB.toLocaleString()} ETB</div>
+                        <div className="text-[11px] text-cream/60">${p.priceUSD} USD</div>
+                      </td>
+                      <td className="p-4">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => handleQuickStockAdjust(p, -1)}
+                            className="w-6 h-6 bg-forest-dark border border-forest-light/40 text-cream hover:border-gold flex items-center justify-center font-bold"
+                          >
+                            -
+                          </button>
+                          <span
+                            className={`w-14 text-center font-mono font-semibold ${
+                              p.stock <= 5 ? 'text-red-400' : p.stock <= 15 ? 'text-amber-400' : 'text-emerald-400'
+                            }`}
+                          >
+                            {p.stock}
+                          </span>
+                          <button
+                            onClick={() => handleQuickStockAdjust(p, 5)}
+                            className="w-6 h-6 bg-forest-dark border border-forest-light/40 text-cream hover:border-gold flex items-center justify-center font-bold"
+                          >
+                            +5
+                          </button>
+                        </div>
+                      </td>
+                      <td className="p-4">
+                        <button
+                          onClick={() => updateProduct({ ...p, inStock: !p.inStock })}
+                          className={`inline-block px-2.5 py-0.5 text-[10px] uppercase font-bold tracking-wider rounded-sm transition-colors ${
+                            p.inStock
+                              ? 'bg-emerald-900/60 text-emerald-300 border border-emerald-500/40'
+                              : 'bg-red-900/60 text-red-300 border border-red-500/40'
+                          }`}
+                        >
+                          {p.inStock ? 'In Stock' : 'Sold Out'}
+                        </button>
+                      </td>
+                      <td className="p-4 text-right">
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            onClick={() => {
+                              setEditingProduct({ ...p });
+                              setIsCreatingProduct(false);
+                            }}
+                            className="px-2.5 py-1 bg-gold/15 border border-gold/30 hover:bg-gold hover:text-forest-dark text-gold transition-colors text-[11px] font-semibold flex items-center gap-1"
+                          >
+                            <Edit2 className="w-3 h-3" />
+                            <span>Edit Full Details</span>
+                          </button>
+                          <button
+                            onClick={() => {
+                              if (window.confirm(`Delete "${p.name}" from catalog?`)) {
+                                deleteProduct(p.id);
+                              }
+                            }}
+                            className="p-1.5 hover:bg-red-900/30 text-cream/60 hover:text-red-400 transition-colors"
+                            title="Delete Product"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* TAB 4: FULL WEBSITE DESIGN & CONTENT EDITOR                               */}
         {/* ========================================================================= */}
         {activeTab === 'appearance' && (
           <form onSubmit={handleSaveSettings} className="space-y-8">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <h2 className="text-xl font-serif text-cream">Homepage & Live Theme Editor</h2>
+                <h2 className="text-xl font-serif text-cream">Website Design & Page Content Editor</h2>
                 <p className="text-xs text-cream/60">
-                  Update headlines, descriptions, call-to-actions, and background photography without touching code.
+                  Edit the homepage hero, product showcase selection, about story, newsletter, and photography.
                 </p>
               </div>
               <button
                 type="submit"
-                className="px-6 py-2.5 bg-gold text-forest-dark text-xs uppercase tracking-widest font-bold hover:bg-gold-light flex items-center gap-2 transition-all shadow-lg"
+                className="px-6 py-2.5 bg-gold text-forest-dark text-xs uppercase tracking-widest font-bold hover:bg-gold-light flex items-center gap-2 transition-all shadow-lg self-start"
               >
                 <Save className="w-4 h-4" />
-                <span>Save All Site Changes</span>
+                <span>Save Website Changes</span>
               </button>
             </div>
 
             {settingsSaved && (
               <div className="p-3 bg-emerald-900/60 border border-emerald-500/50 text-emerald-200 text-xs flex items-center gap-2">
                 <CheckCircle className="w-4 h-4 text-emerald-400" />
-                <span>Changes saved! Your website has been updated live.</span>
+                <span>Website design and copy saved!</span>
               </div>
             )}
 
-            {/* Brand Logo & Title */}
+            {/* Brand Identity */}
             <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
               <h3 className="text-sm uppercase tracking-wider text-gold font-medium border-b border-forest-light/20 pb-2">
-                Brand Identity & Logo
+                Brand Identity, Header CTA & Copyright
               </h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                 <div>
                   <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Brand Name</label>
                   <input
@@ -511,7 +1426,7 @@ export const AdminView: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Amharic Script</label>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Amharic Brand Script</label>
                   <input
                     type="text"
                     value={draftSettings.brandAmharic}
@@ -519,21 +1434,40 @@ export const AdminView: React.FC = () => {
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                   />
                 </div>
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Header Button Text</label>
+                  <input
+                    type="text"
+                    value={draftSettings.buyNowCtaText}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, buyNowCtaText: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Footer Copyright Text</label>
+                <input
+                  type="text"
+                  value={draftSettings.copyrightText}
+                  onChange={(e) => setDraftSettings({ ...draftSettings, copyrightText: e.target.value })}
+                  className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                />
               </div>
 
               <ImageUploadField
-                label="Custom Logo Image (Optional - overrides botanical leaf emblem if provided)"
-                value={draftSettings.customLogoUrl || ''}
+                label="Custom Logo Image (Optional - overrides default botanical leaf emblem)"
+                value={draftSettings.customLogoUrl}
                 onChange={(url) => setDraftSettings({ ...draftSettings, customLogoUrl: url })}
                 allowClear
-                helperText="Upload PNG or SVG logo with transparent background"
+                helperText="Upload transparent PNG logo if replacing the default QALOS mark"
               />
             </div>
 
             {/* Hero Section */}
             <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
               <h3 className="text-sm uppercase tracking-wider text-gold font-medium border-b border-forest-light/20 pb-2">
-                Full-Width Hero Section
+                Homepage Hero Section
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
@@ -584,143 +1518,211 @@ export const AdminView: React.FC = () => {
                 />
               </div>
 
-              <div>
-                <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Hero Script Quote (Right Side)</label>
-                <input
-                  type="text"
-                  value={draftSettings.heroItalicQuote}
-                  onChange={(e) => setDraftSettings({ ...draftSettings, heroItalicQuote: e.target.value })}
-                  className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Hero Script Quote (Right Side)</label>
+                  <input
+                    type="text"
+                    value={draftSettings.heroRightScript}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, heroRightScript: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Linked Hero Product</label>
+                  <select
+                    value={draftSettings.heroShowcaseProductId}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, heroShowcaseProductId: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  >
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              {/* Hero Images */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
                 <ImageUploadField
-                  label="Hero Background Photography"
+                  label="Hero Forest Background"
                   value={draftSettings.heroBackgroundImage}
                   onChange={(url) => setDraftSettings({ ...draftSettings, heroBackgroundImage: url })}
-                  helperText="Cinematic botanical foliage background image"
                 />
                 <ImageUploadField
-                  label="Hero Staged Product Bottle Photo (Before-Wash Oil)"
-                  value={draftSettings.heroProduct1Image}
-                  onChange={(url) => setDraftSettings({ ...draftSettings, heroProduct1Image: url })}
-                  helperText="Primary product bottle displayed in hero right side"
+                  label="Hero Primary Product Photo"
+                  value={draftSettings.heroShowcaseImage}
+                  onChange={(url) => setDraftSettings({ ...draftSettings, heroShowcaseImage: url })}
                 />
-              </div>
-
-              <div className="pt-2">
                 <ImageUploadField
-                  label="Hero Staged Mask Product Photo (Herbal Mask)"
-                  value={draftSettings.heroProduct2Image}
-                  onChange={(url) => setDraftSettings({ ...draftSettings, heroProduct2Image: url })}
-                  helperText="Secondary product jar/pouch displayed alongside bottle"
+                  label="Hero Secondary Product Photo"
+                  value={draftSettings.heroSecondaryImage}
+                  onChange={(url) => setDraftSettings({ ...draftSettings, heroSecondaryImage: url })}
                 />
               </div>
             </div>
 
-            {/* Product Showcase Section */}
+            {/* Cream Product Showcase */}
             <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
               <h3 className="text-sm uppercase tracking-wider text-gold font-medium border-b border-forest-light/20 pb-2">
-                Product Showcase Section (Immediately below hero)
+                Homepage Showcase Cards & 4 Brand Benefits
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Showcase Product 1</label>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Showcase Card 1</label>
                   <select
-                    value={draftSettings.showcaseProduct1Id}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, showcaseProduct1Id: e.target.value })}
+                    value={draftSettings.showcaseProductIds[0]}
+                    onChange={(e) =>
+                      setDraftSettings({
+                        ...draftSettings,
+                        showcaseProductIds: [e.target.value, draftSettings.showcaseProductIds[1]],
+                      })
+                    }
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                   >
                     {products.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name} ({p.nameAmharic})
+                        {p.name} ({p.priceETB} ETB)
                       </option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Showcase Product 2</label>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Showcase Card 2</label>
                   <select
-                    value={draftSettings.showcaseProduct2Id}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, showcaseProduct2Id: e.target.value })}
+                    value={draftSettings.showcaseProductIds[1]}
+                    onChange={(e) =>
+                      setDraftSettings({
+                        ...draftSettings,
+                        showcaseProductIds: [draftSettings.showcaseProductIds[0], e.target.value],
+                      })
+                    }
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                   >
                     {products.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name} ({p.nameAmharic})
+                        {p.name} ({p.priceETB} ETB)
                       </option>
                     ))}
                   </select>
                 </div>
               </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 pt-2">
+                {draftSettings.benefits.map((b, i) => (
+                  <div key={b.id}>
+                    <label className="block text-[10px] uppercase tracking-wider text-cream/60 mb-1">
+                      Benefit Pill #{i + 1}
+                    </label>
+                    <input
+                      type="text"
+                      value={b.title}
+                      onChange={(e) => {
+                        const updated = [...draftSettings.benefits];
+                        updated[i] = { ...b, title: e.target.value };
+                        setDraftSettings({ ...draftSettings, benefits: updated });
+                      }}
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-1.5 text-xs text-cream focus:outline-none focus:border-gold"
+                    />
+                  </div>
+                ))}
+              </div>
             </div>
 
-            {/* Editorial About Section */}
+            {/* Editorial About & Portrait */}
             <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
               <h3 className="text-sm uppercase tracking-wider text-gold font-medium border-b border-forest-light/20 pb-2">
-                Editorial Brand Story Section
+                Homepage Editorial Story & About Page Chapters
               </h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Section Label</label>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Home About Eyebrow</label>
                   <input
                     type="text"
-                    value={draftSettings.aboutEyebrow}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, aboutEyebrow: e.target.value })}
+                    value={draftSettings.homeAboutLabel}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, homeAboutLabel: e.target.value })}
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Headline</label>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Home About Heading</label>
                   <input
                     type="text"
-                    value={draftSettings.aboutTitle}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, aboutTitle: e.target.value })}
+                    value={draftSettings.homeAboutHeading}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, homeAboutHeading: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Home About CTA</label>
+                  <input
+                    type="text"
+                    value={draftSettings.homeAboutCtaText}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, homeAboutCtaText: e.target.value })}
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Brand Description</label>
+                <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Home About Description</label>
                 <textarea
-                  rows={3}
-                  value={draftSettings.aboutDescription}
-                  onChange={(e) => setDraftSettings({ ...draftSettings, aboutDescription: e.target.value })}
+                  rows={2}
+                  value={draftSettings.homeAboutDescription}
+                  onChange={(e) => setDraftSettings({ ...draftSettings, homeAboutDescription: e.target.value })}
                   className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                 />
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <ImageUploadField
-                  label="Botanical Bowl Photography (Left)"
-                  value={draftSettings.aboutBotanicalImage}
-                  onChange={(url) => setDraftSettings({ ...draftSettings, aboutBotanicalImage: url })}
-                  helperText="Wooden bowl with black seeds & hibiscus"
+                  label="Home Botanical Bowl Photography"
+                  value={draftSettings.homeAboutImage}
+                  onChange={(url) => setDraftSettings({ ...draftSettings, homeAboutImage: url })}
                 />
                 <ImageUploadField
-                  label="Editorial Lifestyle Model Photo (Right)"
-                  value={draftSettings.aboutModelImage}
-                  onChange={(url) => setDraftSettings({ ...draftSettings, aboutModelImage: url })}
-                  helperText="Editorial portrait of model with healthy hair"
+                  label="Home Editorial Portrait Image"
+                  value={draftSettings.homeAboutPortraitImage}
+                  onChange={(url) => setDraftSettings({ ...draftSettings, homeAboutPortraitImage: url })}
                 />
+              </div>
+
+              {/* Shop Page Banner */}
+              <div className="pt-4 border-t border-forest-light/20 grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Shop Page Heading</label>
+                  <input
+                    type="text"
+                    value={draftSettings.shopHeading}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, shopHeading: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Shop Page Subtitle</label>
+                  <input
+                    type="text"
+                    value={draftSettings.shopDescription}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, shopDescription: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
               </div>
             </div>
 
-            {/* Newsletter Section */}
+            {/* Newsletter & Social Media */}
             <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
               <h3 className="text-sm uppercase tracking-wider text-gold font-medium border-b border-forest-light/20 pb-2">
-                Newsletter & Social Bar
+                Newsletter & Social Links
               </h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Newsletter Title</label>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Newsletter Heading</label>
                   <input
                     type="text"
-                    value={draftSettings.newsletterTitle}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, newsletterTitle: e.target.value })}
+                    value={draftSettings.newsletterHeading}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, newsletterHeading: e.target.value })}
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                   />
                 </div>
@@ -728,8 +1730,17 @@ export const AdminView: React.FC = () => {
                   <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Subtitle</label>
                   <input
                     type="text"
-                    value={draftSettings.newsletterSubtitle}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, newsletterSubtitle: e.target.value })}
+                    value={draftSettings.newsletterDescription}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, newsletterDescription: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Subscribe Button Text</label>
+                  <input
+                    type="text"
+                    value={draftSettings.newsletterButtonText}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, newsletterButtonText: e.target.value })}
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                   />
                 </div>
@@ -740,8 +1751,8 @@ export const AdminView: React.FC = () => {
                   <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Instagram URL</label>
                   <input
                     type="text"
-                    value={draftSettings.socialInstagram}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, socialInstagram: e.target.value })}
+                    value={draftSettings.instagramUrl}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, instagramUrl: e.target.value })}
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                   />
                 </div>
@@ -749,8 +1760,8 @@ export const AdminView: React.FC = () => {
                   <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">TikTok URL</label>
                   <input
                     type="text"
-                    value={draftSettings.socialTikTok}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, socialTikTok: e.target.value })}
+                    value={draftSettings.tiktokUrl}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, tiktokUrl: e.target.value })}
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                   />
                 </div>
@@ -758,8 +1769,8 @@ export const AdminView: React.FC = () => {
                   <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">YouTube URL</label>
                   <input
                     type="text"
-                    value={draftSettings.socialYouTube}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, socialYouTube: e.target.value })}
+                    value={draftSettings.youtubeUrl}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, youtubeUrl: e.target.value })}
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                   />
                 </div>
@@ -772,371 +1783,14 @@ export const AdminView: React.FC = () => {
                 className="px-8 py-3 bg-gold text-forest-dark text-xs uppercase tracking-widest font-bold hover:bg-gold-light flex items-center gap-2 transition-all shadow-xl"
               >
                 <Save className="w-4 h-4" />
-                <span>Save All Site Changes</span>
+                <span>Save All Website Changes</span>
               </button>
             </div>
           </form>
         )}
 
         {/* ========================================================================= */}
-        {/* TAB 2: PRODUCTS & PRICING                                                 */}
-        {/* ========================================================================= */}
-        {activeTab === 'products' && (
-          <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <h2 className="text-xl font-serif text-cream">Product Catalog & Pricing</h2>
-                <p className="text-xs text-cream/60">
-                  Update product titles, Amharic labels, ETB/USD prices, stock quantities, and photography.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-cream/50" />
-                  <input
-                    type="text"
-                    placeholder="Search products..."
-                    value={productSearch}
-                    onChange={(e) => setProductSearch(e.target.value)}
-                    className="bg-forest border border-forest-light/40 pl-8 pr-3 py-1.5 text-xs text-cream placeholder-cream/40 focus:outline-none focus:border-gold w-48"
-                  />
-                </div>
-
-                <button
-                  onClick={handleStartNewProduct}
-                  className="px-4 py-2 bg-gold text-forest-dark text-xs uppercase tracking-wider font-bold hover:bg-gold-light flex items-center gap-1.5 transition-all"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Add Product</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Products Table */}
-            <div className="bg-forest border border-forest-light/30 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-forest-light/30 text-cream/60 uppercase tracking-wider text-[10px]">
-                    <th className="p-4">Image</th>
-                    <th className="p-4">Product Name</th>
-                    <th className="p-4">Category & Stage</th>
-                    <th className="p-4">Price (ETB)</th>
-                    <th className="p-4">Price (USD)</th>
-                    <th className="p-4">Stock</th>
-                    <th className="p-4">Status</th>
-                    <th className="p-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-forest-light/20">
-                  {filteredProducts.map((p) => (
-                    <tr key={p.id} className="hover:bg-forest-light/10 transition-colors">
-                      <td className="p-4">
-                        <img
-                          src={p.primaryImage}
-                          alt={p.name}
-                          className="w-12 h-14 object-cover rounded bg-cream/5 border border-forest-light/30"
-                        />
-                      </td>
-                      <td className="p-4">
-                        <div className="font-serif text-sm text-cream font-medium">{p.name}</div>
-                        <div className="text-[11px] text-gold font-serif">{p.nameAmharic}</div>
-                        <div className="text-[10px] text-cream/50">{p.subtitle}</div>
-                      </td>
-                      <td className="p-4">
-                        <span className="capitalize text-cream/80">{p.category}</span>
-                        <div className="text-[10px] text-cream/50">{p.ritualStage}</div>
-                      </td>
-                      <td className="p-4 font-mono font-bold text-gold">
-                        {p.priceETB.toLocaleString()} ETB
-                      </td>
-                      <td className="p-4 font-mono text-cream/70">
-                        ${p.priceUSD}
-                      </td>
-                      <td className="p-4">
-                        <span
-                          className={`font-mono font-semibold ${
-                            p.stock <= 5 ? 'text-red-400' : p.stock <= 15 ? 'text-amber-400' : 'text-emerald-400'
-                          }`}
-                        >
-                          {p.stock} units
-                        </span>
-                      </td>
-                      <td className="p-4">
-                        <span
-                          className={`inline-block px-2 py-0.5 text-[10px] uppercase font-bold tracking-wider rounded-sm ${
-                            p.inStock
-                              ? 'bg-emerald-900/60 text-emerald-300 border border-emerald-500/40'
-                              : 'bg-red-900/60 text-red-300 border border-red-500/40'
-                          }`}
-                        >
-                          {p.inStock ? 'In Stock' : 'Sold Out'}
-                        </span>
-                      </td>
-                      <td className="p-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            onClick={() => {
-                              setEditingProduct({ ...p });
-                              setIsCreatingProduct(false);
-                            }}
-                            className="p-1.5 hover:bg-forest-light/30 text-cream/80 hover:text-gold transition-colors"
-                            title="Edit Product"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => {
-                              if (window.confirm(`Delete "${p.name}" from catalog?`)) {
-                                deleteProduct(p.id);
-                                showNotification(`Deleted product: ${p.name}`);
-                              }
-                            }}
-                            className="p-1.5 hover:bg-red-900/30 text-cream/60 hover:text-red-400 transition-colors"
-                            title="Delete Product"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Product Edit Modal */}
-            {editingProduct && (
-              <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 overflow-y-auto">
-                <div className="bg-forest border border-gold/40 w-full max-w-3xl my-8 p-6 space-y-6 shadow-2xl">
-                  <div className="flex items-center justify-between border-b border-forest-light/30 pb-4">
-                    <div>
-                      <h3 className="text-lg font-serif text-cream">
-                        {isCreatingProduct ? 'Add New Product' : `Edit Product: ${editingProduct.name}`}
-                      </h3>
-                      <p className="text-[11px] text-cream/60">
-                        Changes update the website shop, details pages, and cart immediately.
-                      </p>
-                    </div>
-                    <button
-                      onClick={() => setEditingProduct(null)}
-                      className="p-1 text-cream/60 hover:text-white"
-                    >
-                      <X className="w-5 h-5" />
-                    </button>
-                  </div>
-
-                  <form onSubmit={handleSaveProduct} className="space-y-4">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                          Product Name (English) *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={editingProduct.name}
-                          onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
-                          className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                          Product Name (Amharic) *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={editingProduct.nameAmharic}
-                          onChange={(e) => setEditingProduct({ ...editingProduct, nameAmharic: e.target.value })}
-                          className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      <div>
-                        <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                          Subtitle
-                        </label>
-                        <input
-                          type="text"
-                          value={editingProduct.subtitle}
-                          onChange={(e) => setEditingProduct({ ...editingProduct, subtitle: e.target.value })}
-                          className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                          Price in ETB *
-                        </label>
-                        <input
-                          type="number"
-                          required
-                          value={editingProduct.priceETB}
-                          onChange={(e) => setEditingProduct({ ...editingProduct, priceETB: Number(e.target.value) })}
-                          className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                          Price in USD *
-                        </label>
-                        <input
-                          type="number"
-                          required
-                          value={editingProduct.priceUSD}
-                          onChange={(e) => setEditingProduct({ ...editingProduct, priceUSD: Number(e.target.value) })}
-                          className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      <div>
-                        <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                          Inventory Stock
-                        </label>
-                        <input
-                          type="number"
-                          required
-                          value={editingProduct.stock}
-                          onChange={(e) => setEditingProduct({ ...editingProduct, stock: Number(e.target.value) })}
-                          className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                          Category
-                        </label>
-                        <select
-                          value={editingProduct.category}
-                          onChange={(e) => setEditingProduct({ ...editingProduct, category: e.target.value as any })}
-                          className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                        >
-                          <option value="oil">Oil</option>
-                          <option value="mask">Hair Mask</option>
-                          <option value="set">Ritual Set</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                          Ritual Stage
-                        </label>
-                        <input
-                          type="text"
-                          value={editingProduct.ritualStage}
-                          onChange={(e) => setEditingProduct({ ...editingProduct, ritualStage: e.target.value })}
-                          className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Image Upload Component */}
-                    <div className="pt-2">
-                      <ImageUploadField
-                        label="Product Photography (Upload new photo or pick from Brand Library)"
-                        value={editingProduct.primaryImage}
-                        onChange={(url) => setEditingProduct({ ...editingProduct, primaryImage: url })}
-                        helperText="Used on shop grid, hero showcase, and product details page"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                        Short Description (Card Summary)
-                      </label>
-                      <input
-                        type="text"
-                        value={editingProduct.shortDescription}
-                        onChange={(e) => setEditingProduct({ ...editingProduct, shortDescription: e.target.value })}
-                        className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                        Full Product Description
-                      </label>
-                      <textarea
-                        rows={3}
-                        value={editingProduct.fullDescription}
-                        onChange={(e) => setEditingProduct({ ...editingProduct, fullDescription: e.target.value })}
-                        className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                          Directions for Use (English)
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={editingProduct.directionsEN}
-                          onChange={(e) => setEditingProduct({ ...editingProduct, directionsEN: e.target.value })}
-                          className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                          Directions for Use (Amharic)
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={editingProduct.directionsAM}
-                          onChange={(e) => setEditingProduct({ ...editingProduct, directionsAM: e.target.value })}
-                          className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-6 pt-2">
-                      <label className="flex items-center gap-2 cursor-pointer text-xs">
-                        <input
-                          type="checkbox"
-                          checked={editingProduct.inStock}
-                          onChange={(e) => setEditingProduct({ ...editingProduct, inStock: e.target.checked })}
-                          className="w-4 h-4 accent-gold"
-                        />
-                        <span>Product is In Stock</span>
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer text-xs">
-                        <input
-                          type="checkbox"
-                          checked={editingProduct.featured}
-                          onChange={(e) => setEditingProduct({ ...editingProduct, featured: e.target.checked })}
-                          className="w-4 h-4 accent-gold"
-                        />
-                        <span>Feature on Homepage</span>
-                      </label>
-                    </div>
-
-                    <div className="flex items-center justify-end gap-3 pt-4 border-t border-forest-light/30">
-                      <button
-                        type="button"
-                        onClick={() => setEditingProduct(null)}
-                        className="px-4 py-2 border border-forest-light/40 text-cream/70 hover:text-white text-xs uppercase tracking-wider"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        className="px-6 py-2.5 bg-gold text-forest-dark text-xs uppercase tracking-wider font-bold hover:bg-gold-light flex items-center gap-2"
-                      >
-                        <Save className="w-4 h-4" />
-                        <span>Save Product</span>
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ========================================================================= */}
-        {/* TAB 3: INGREDIENTS ENCYCLOPEDIA                                           */}
+        {/* TAB 5: INGREDIENTS ENCYCLOPEDIA                                           */}
         {/* ========================================================================= */}
         {activeTab === 'ingredients' && (
           <div className="space-y-6">
@@ -1144,7 +1798,7 @@ export const AdminView: React.FC = () => {
               <div>
                 <h2 className="text-xl font-serif text-cream">Botanical Ingredients Encyclopedia</h2>
                 <p className="text-xs text-cream/60">
-                  Manage botanical elements, botanical descriptions, benefits, and macro photography.
+                  Manage Ethiopian seeds, spices, oils, benefits, and photography.
                 </p>
               </div>
 
@@ -1172,7 +1826,7 @@ export const AdminView: React.FC = () => {
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {filteredIngredients.map((ing) => (
-                <div key={ing.id} className="bg-forest border border-forest-light/30 p-4 space-y-3 relative group">
+                <div key={ing.id} className="bg-forest border border-forest-light/30 p-4 space-y-3">
                   <div className="flex items-start gap-3">
                     <img
                       src={ing.image}
@@ -1211,7 +1865,6 @@ export const AdminView: React.FC = () => {
                       onClick={() => {
                         if (window.confirm(`Delete ingredient "${ing.commonName}"?`)) {
                           deleteIngredient(ing.id);
-                          showNotification(`Deleted ingredient: ${ing.commonName}`);
                         }
                       }}
                       className="p-1.5 hover:bg-red-900/30 text-cream/60 hover:text-red-400 transition-colors text-xs flex items-center gap-1"
@@ -1223,405 +1876,22 @@ export const AdminView: React.FC = () => {
                 </div>
               ))}
             </div>
-
-            {/* Ingredient Edit Modal */}
-            {editingIngredient && (
-              <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 overflow-y-auto">
-                <div className="bg-forest border border-gold/40 w-full max-w-xl my-8 p-6 space-y-4 shadow-2xl">
-                  <div className="flex items-center justify-between border-b border-forest-light/30 pb-3">
-                    <h3 className="text-lg font-serif text-cream">
-                      {isCreatingIngredient ? 'Add Botanical Ingredient' : `Edit: ${editingIngredient.commonName}`}
-                    </h3>
-                    <button onClick={() => setEditingIngredient(null)} className="p-1 text-cream/60 hover:text-white">
-                      <X className="w-5 h-5" />
-                    </button>
-                  </div>
-
-                  <form onSubmit={handleSaveIngredient} className="space-y-4">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Common Name *</label>
-                        <input
-                          type="text"
-                          required
-                          value={editingIngredient.commonName}
-                          onChange={(e) => setEditingIngredient({ ...editingIngredient, commonName: e.target.value })}
-                          className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Amharic Name *</label>
-                        <input
-                          type="text"
-                          required
-                          value={editingIngredient.amharicName}
-                          onChange={(e) => setEditingIngredient({ ...editingIngredient, amharicName: e.target.value })}
-                          className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Botanical Latin Name</label>
-                        <input
-                          type="text"
-                          value={editingIngredient.botanicalName}
-                          onChange={(e) => setEditingIngredient({ ...editingIngredient, botanicalName: e.target.value })}
-                          className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold italic"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Category</label>
-                        <select
-                          value={editingIngredient.category}
-                          onChange={(e) => setEditingIngredient({ ...editingIngredient, category: e.target.value as any })}
-                          className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                        >
-                          <option value="Oil">Carrier Oil</option>
-                          <option value="Herbal Powder">Herbal Powder</option>
-                          <option value="Botanical Seed">Botanical Seed</option>
-                          <option value="Aromatic Spice">Aromatic Spice</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <ImageUploadField
-                      label="Ingredient Macro Photography"
-                      value={editingIngredient.image}
-                      onChange={(url) => setEditingIngredient({ ...editingIngredient, image: url })}
-                      helperText="Macro photo of the botanical ingredient"
-                    />
-
-                    <div>
-                      <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Traditional Ethiopian Wisdom</label>
-                      <textarea
-                        rows={2}
-                        value={editingIngredient.traditionalEthiopianWisdom}
-                        onChange={(e) => setEditingIngredient({ ...editingIngredient, traditionalEthiopianWisdom: e.target.value })}
-                        className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">How QALOS Formulates It</label>
-                      <textarea
-                        rows={2}
-                        value={editingIngredient.howWeUseIt}
-                        onChange={(e) => setEditingIngredient({ ...editingIngredient, howWeUseIt: e.target.value })}
-                        className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                        Benefits (comma-separated)
-                      </label>
-                      <input
-                        type="text"
-                        value={editingIngredient.hairBenefits.join(', ')}
-                        onChange={(e) =>
-                          setEditingIngredient({
-                            ...editingIngredient,
-                            hairBenefits: e.target.value.split(',').map((s) => s.trim()).filter(Boolean),
-                          })
-                        }
-                        className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                      />
-                    </div>
-
-                    <div className="flex items-center justify-end gap-3 pt-3 border-t border-forest-light/30">
-                      <button
-                        type="button"
-                        onClick={() => setEditingIngredient(null)}
-                        className="px-4 py-2 border border-forest-light/40 text-cream/70 hover:text-white text-xs uppercase"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        className="px-5 py-2 bg-gold text-forest-dark text-xs uppercase font-bold hover:bg-gold-light"
-                      >
-                        Save Ingredient
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              </div>
-            )}
           </div>
         )}
 
         {/* ========================================================================= */}
-        {/* TAB 4: FAQS                                                               */}
+        {/* TAB 6: INQUIRIES, SUBSCRIBERS & FAQS                                      */}
         {/* ========================================================================= */}
-        {activeTab === 'faqs' && (
-          <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <h2 className="text-xl font-serif text-cream">Frequently Asked Questions</h2>
-                <p className="text-xs text-cream/60">
-                  Update customer care questions and answers displayed on the FAQ and Contact pages.
-                </p>
-              </div>
-
-              <button
-                onClick={handleStartNewFaq}
-                className="px-4 py-2 bg-gold text-forest-dark text-xs uppercase tracking-wider font-bold hover:bg-gold-light flex items-center gap-1.5 transition-all self-start"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add Question</span>
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              {faqs.map((faq) => (
-                <div key={faq.id} className="bg-forest border border-forest-light/30 p-4 space-y-2">
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="space-y-1">
-                      <h4 className="font-serif text-cream text-sm font-medium">{faq.question}</h4>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        onClick={() => {
-                          setEditingFaq({ ...faq });
-                          setIsCreatingFaq(false);
-                        }}
-                        className="p-1.5 hover:bg-forest-light/30 text-cream/80 hover:text-gold transition-colors"
-                        title="Edit FAQ"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => {
-                          if (window.confirm('Delete this FAQ question?')) {
-                            deleteFaq(faq.id);
-                            showNotification('Deleted FAQ item');
-                          }
-                        }}
-                        className="p-1.5 hover:bg-red-900/30 text-cream/60 hover:text-red-400 transition-colors"
-                        title="Delete FAQ"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <p className="text-xs text-cream/80 bg-forest-dark/40 p-3 rounded">{faq.answer}</p>
-                </div>
-              ))}
-            </div>
-
-            {/* FAQ Edit Modal */}
-            {editingFaq && (
-              <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-                <div className="bg-forest border border-gold/40 w-full max-w-xl p-6 space-y-4 shadow-2xl">
-                  <div className="flex items-center justify-between border-b border-forest-light/30 pb-3">
-                    <h3 className="text-lg font-serif text-cream">
-                      {isCreatingFaq ? 'Add New Question' : 'Edit Question'}
-                    </h3>
-                    <button onClick={() => setEditingFaq(null)} className="p-1 text-cream/60 hover:text-white">
-                      <X className="w-5 h-5" />
-                    </button>
-                  </div>
-
-                  <form onSubmit={handleSaveFaq} className="space-y-4">
-                    <div>
-                      <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Question (English) *</label>
-                      <input
-                        type="text"
-                        required
-                        value={editingFaq.question}
-                        onChange={(e) => setEditingFaq({ ...editingFaq, question: e.target.value })}
-                        className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Answer (English) *</label>
-                      <textarea
-                        rows={3}
-                        required
-                        value={editingFaq.answer}
-                        onChange={(e) => setEditingFaq({ ...editingFaq, answer: e.target.value })}
-                        className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                      />
-                    </div>
-
-                    <div className="flex items-center justify-end gap-3 pt-3 border-t border-forest-light/30">
-                      <button
-                        type="button"
-                        onClick={() => setEditingFaq(null)}
-                        className="px-4 py-2 border border-forest-light/40 text-cream/70 hover:text-white text-xs uppercase"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        className="px-5 py-2 bg-gold text-forest-dark text-xs uppercase font-bold hover:bg-gold-light"
-                      >
-                        Save FAQ
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ========================================================================= */}
-        {/* TAB 5: ORDERS & CUSTOMER MESSAGES                                         */}
-        {/* ========================================================================= */}
-        {activeTab === 'orders' && (
+        {activeTab === 'messages' && (
           <div className="space-y-8">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <h2 className="text-xl font-serif text-cream">Orders & Fulfillment</h2>
-                <p className="text-xs text-cream/60">
-                  Track online checkouts, Telebirr confirmations, and WhatsApp ordering requests.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2">
-                {['all', 'pending', 'processing', 'shipped', 'delivered', 'cancelled'].map((status) => (
-                  <button
-                    key={status}
-                    onClick={() => setOrderFilter(status)}
-                    className={`px-3 py-1 text-xs uppercase tracking-wider capitalize transition-all ${
-                      orderFilter === status
-                        ? 'bg-gold text-forest-dark font-bold'
-                        : 'border border-forest-light/40 text-cream/70 hover:text-white'
-                    }`}
-                  >
-                    {status}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Orders Table */}
-            <div className="bg-forest border border-forest-light/30 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-forest-light/30 text-cream/60 uppercase tracking-wider text-[10px]">
-                    <th className="p-4">Order ID & Date</th>
-                    <th className="p-4">Customer Details</th>
-                    <th className="p-4">Delivery & Destination</th>
-                    <th className="p-4">Payment Method</th>
-                    <th className="p-4">Items</th>
-                    <th className="p-4">Total (ETB)</th>
-                    <th className="p-4">Status</th>
-                    <th className="p-4 text-right">Fulfillment</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-forest-light/20">
-                  {filteredOrders.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} className="p-8 text-center text-cream/50">
-                        No orders found in this filter category.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredOrders.map((ord) => (
-                      <tr key={ord.id} className="hover:bg-forest-light/10 transition-colors">
-                        <td className="p-4 font-mono">
-                          <div className="font-bold text-cream">{ord.orderNumber}</div>
-                          <div className="text-[10px] text-cream/50">
-                            {new Date(ord.createdAt).toLocaleDateString()} {new Date(ord.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </div>
-                        </td>
-                        <td className="p-4">
-                          <div className="font-medium text-cream">{ord.customerName}</div>
-                          <div className="text-gold font-mono">{ord.customerPhone}</div>
-                          <div className="text-[10px] text-cream/60">{ord.customerEmail}</div>
-                        </td>
-                        <td className="p-4">
-                          <div className="text-cream/90">{ord.city}</div>
-                          <div className="text-[10px] text-cream/50 truncate max-w-[140px]">{ord.subcityOrAddress}</div>
-                        </td>
-                        <td className="p-4">
-                          <span className="uppercase font-mono text-[11px] text-emerald-400 font-medium">
-                            {ord.paymentMethod}
-                          </span>
-                          {ord.paymentReference && (
-                            <div className="text-[10px] text-cream/50 font-mono">Ref: {ord.paymentReference}</div>
-                          )}
-                        </td>
-                        <td className="p-4">
-                          <div className="text-cream font-medium">
-                            {ord.items.reduce((s, it) => s + it.quantity, 0)} items
-                          </div>
-                          <div className="text-[10px] text-cream/50 truncate max-w-[150px]">
-                            {ord.items.map((it) => `${it.productName} (x${it.quantity})`).join(', ')}
-                          </div>
-                        </td>
-                        <td className="p-4 font-mono font-bold text-gold">
-                          {formatPrice(ord.totalETB)}
-                        </td>
-                        <td className="p-4">
-                          <select
-                            value={ord.status}
-                            onChange={(e) => updateOrderStatus(ord.id, e.target.value as Order['status'])}
-                            className="bg-forest-dark border border-forest-light/40 px-2 py-1 text-[11px] text-cream focus:outline-none focus:border-gold uppercase"
-                          >
-                            <option value="Pending">Pending</option>
-                            <option value="Processing">Processing</option>
-                            <option value="Shipped">Shipped</option>
-                            <option value="Delivered">Delivered</option>
-                            <option value="Cancelled">Cancelled</option>
-                          </select>
-                        </td>
-                        <td className="p-4 text-right">
-                          <div className="flex items-center justify-end gap-2">
-                            <a
-                              href={`https://wa.me/${ord.customerPhone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
-                                `Hello ${ord.customerName}, this is QALOS Botanical Care regarding your order ${ord.orderNumber}.`
-                              )}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="p-1.5 bg-emerald-800/40 text-emerald-300 hover:bg-emerald-700/60 transition-colors rounded"
-                              title="Chat on WhatsApp with Customer"
-                            >
-                              <MessageCircle className="w-3.5 h-3.5" />
-                            </a>
-                            <button
-                              onClick={() => setSelectedOrderDetails(ord)}
-                              className="p-1.5 hover:bg-forest-light/30 text-cream/80 hover:text-gold transition-colors"
-                              title="View Order Details"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => {
-                                if (window.confirm(`Delete order record ${ord.orderNumber}?`)) {
-                                  deleteOrder(ord.id);
-                                  showNotification(`Deleted order ${ord.orderNumber}`);
-                                }
-                              }}
-                              className="p-1.5 hover:bg-red-900/30 text-cream/60 hover:text-red-400 transition-colors"
-                              title="Delete Order"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Customer Inquiries Table */}
+            {/* Customer Inquiries */}
             <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="text-base font-serif text-cream">Customer Contact Submissions</h3>
-                  <p className="text-xs text-cream/60">Messages submitted through the contact page form.</p>
+                  <h2 className="text-lg font-serif text-cream">Customer Contact Inquiries</h2>
+                  <p className="text-xs text-cream/60">Messages sent via your Contact page form.</p>
                 </div>
-                <span className="text-xs text-gold">{contactSubmissions.length} messages total</span>
+                <span className="text-xs text-gold font-mono">{contactSubmissions.length} total</span>
               </div>
 
               {contactSubmissions.length === 0 ? (
@@ -1637,28 +1907,47 @@ export const AdminView: React.FC = () => {
                           : 'bg-forest-dark border-gold/40 text-cream'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-4">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                         <div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-semibold text-xs text-cream">{msg.name}</span>
                             <span className="text-[10px] text-cream/50">{msg.email}</span>
-                            <span className="text-[10px] text-gold font-mono">{msg.phone}</span>
+                            {msg.phone && (
+                              <span className="text-[10px] text-gold font-mono">{msg.phone}</span>
+                            )}
+                            <span className="text-[10px] text-cream/40">
+                              · {new Date(msg.createdAt).toLocaleDateString()}
+                            </span>
                           </div>
                           <p className="text-xs font-serif text-gold mt-1">{msg.subject}</p>
                           <p className="text-xs text-cream/80 mt-1 whitespace-pre-wrap">{msg.message}</p>
                         </div>
+
                         <div className="flex items-center gap-2 shrink-0">
-                          {msg.status !== 'Reviewed' && (
-                            <button
-                              onClick={() => markMessageReviewed(msg.id)}
-                              className="px-2.5 py-1 bg-gold/20 text-gold hover:bg-gold hover:text-forest-dark text-[10px] uppercase font-bold tracking-wider transition-all"
+                          {msg.phone && (
+                            <a
+                              href={`https://wa.me/${msg.phone.replace(/[^0-9]/g, '')}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-1.5 bg-emerald-800/40 text-emerald-300 hover:bg-emerald-700/60 rounded"
+                              title="Reply on WhatsApp"
                             >
-                              Mark Reviewed
-                            </button>
+                              <MessageCircle className="w-3.5 h-3.5" />
+                            </a>
                           )}
                           <button
+                            onClick={() => markMessageReviewed(msg.id)}
+                            className={`px-2.5 py-1 text-[10px] uppercase font-bold tracking-wider transition-all ${
+                              msg.status === 'Reviewed'
+                                ? 'bg-forest text-cream/50 border border-forest-light/20'
+                                : 'bg-gold/20 text-gold hover:bg-gold hover:text-forest-dark'
+                            }`}
+                          >
+                            {msg.status === 'Reviewed' ? 'Reviewed' : 'Mark Reviewed'}
+                          </button>
+                          <button
                             onClick={() => deleteContactMessage(msg.id)}
-                            className="p-1 text-cream/40 hover:text-red-400 transition-colors"
+                            className="p-1.5 text-cream/40 hover:text-red-400 transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1674,245 +1963,281 @@ export const AdminView: React.FC = () => {
             <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="text-base font-serif text-cream">Newsletter Subscriber Emails</h3>
-                  <p className="text-xs text-cream/60">Subscribers who opted in via the homepage newsletter bar.</p>
+                  <h3 className="text-lg font-serif text-cream">Newsletter Subscribers</h3>
+                  <p className="text-xs text-cream/60">Emails captured from your footer newsletter bar.</p>
                 </div>
                 <button
                   onClick={() => {
-                    const csv = subscribers.map((s) => `${s.email},${s.subscribedAt}`).join('\n');
-                    navigator.clipboard.writeText(csv);
-                    showNotification('Copied subscriber list to clipboard');
+                    downloadCsv('qalos-subscribers.csv', [
+                      ['Email', 'Subscribed Date'],
+                      ...subscribers.map((s) => [s.email, s.subscribedAt]),
+                    ]);
+                    showNotification('Downloaded subscribers CSV');
                   }}
-                  className="px-3 py-1.5 border border-forest-light/40 text-xs text-cream/80 hover:text-white"
+                  className="px-3 py-1.5 border border-forest-light/40 text-xs text-cream/80 hover:text-gold flex items-center gap-1.5"
                 >
-                  Copy CSV ({subscribers.length})
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export CSV ({subscribers.length})</span>
+                </button>
+              </div>
+              {subscribers.length === 0 ? (
+                <p className="text-xs text-cream/50">No newsletter subscribers yet.</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {subscribers.map((s) => (
+                    <span
+                      key={s.id}
+                      className="px-2.5 py-1 bg-forest-dark border border-forest-light/30 text-xs text-cream/80 font-mono"
+                    >
+                      {s.email}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* FAQ Manager */}
+            <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-lg font-serif text-cream flex items-center gap-2">
+                    <HelpCircle className="w-4 h-4 text-gold" />
+                    <span>Customer FAQs ({faqs.length})</span>
+                  </h3>
+                  <p className="text-xs text-cream/60">Shown on Contact & FAQ page.</p>
+                </div>
+                <button
+                  onClick={handleStartNewFaq}
+                  className="px-4 py-2 bg-gold text-forest-dark text-xs uppercase tracking-wider font-bold hover:bg-gold-light flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add FAQ</span>
                 </button>
               </div>
 
-              <div className="flex flex-wrap gap-2">
-                {subscribers.map((s) => (
-                  <span
-                    key={s.id}
-                    className="px-2.5 py-1 bg-forest-dark border border-forest-light/30 text-xs text-cream/80 font-mono"
-                  >
-                    {s.email}
-                  </span>
+              <div className="space-y-3">
+                {faqs.map((faq) => (
+                  <div key={faq.id} className="bg-forest-dark/50 border border-forest-light/30 p-4 space-y-2">
+                    <div className="flex items-start justify-between gap-4">
+                      <h4 className="font-serif text-cream text-sm font-medium">{faq.question}</h4>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          onClick={() => {
+                            setEditingFaq({ ...faq });
+                            setIsCreatingFaq(false);
+                          }}
+                          className="p-1 text-cream/70 hover:text-gold"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (window.confirm('Delete this FAQ question?')) deleteFaq(faq.id);
+                          }}
+                          className="p-1 text-cream/50 hover:text-red-400"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-xs text-cream/75">{faq.answer}</p>
+                  </div>
                 ))}
               </div>
             </div>
-
-            {/* Order Detail Modal */}
-            {selectedOrderDetails && (
-              <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-                <div className="bg-forest border border-gold/40 w-full max-w-lg p-6 space-y-4 shadow-2xl">
-                  <div className="flex items-center justify-between border-b border-forest-light/30 pb-3">
-                    <h3 className="text-lg font-serif text-cream">
-                      Order #{selectedOrderDetails.orderNumber}
-                    </h3>
-                    <button
-                      onClick={() => setSelectedOrderDetails(null)}
-                      className="p-1 text-cream/60 hover:text-white"
-                    >
-                      <X className="w-5 h-5" />
-                    </button>
-                  </div>
-
-                  <div className="space-y-3 text-xs">
-                    <div className="grid grid-cols-2 gap-2 text-cream/70">
-                      <div>Customer: <strong className="text-cream">{selectedOrderDetails.customerName}</strong></div>
-                      <div>Phone: <strong className="text-gold font-mono">{selectedOrderDetails.customerPhone}</strong></div>
-                      <div>Email: <strong className="text-cream">{selectedOrderDetails.customerEmail}</strong></div>
-                      <div>City / Destination: <strong className="text-cream">{selectedOrderDetails.city}</strong></div>
-                      <div className="col-span-2">Address: <strong className="text-cream">{selectedOrderDetails.subcityOrAddress}</strong></div>
-                    </div>
-
-                    <div className="border-t border-forest-light/20 pt-3">
-                      <h4 className="font-semibold text-gold uppercase text-[10px] tracking-wider mb-2">Order Items</h4>
-                      <div className="space-y-2">
-                        {selectedOrderDetails.items.map((it, idx) => (
-                          <div key={idx} className="flex justify-between items-center text-xs">
-                            <span>
-                              {it.productName} × {it.quantity}
-                              <span className="text-[10px] text-cream/50 ml-1">({it.sizeName})</span>
-                            </span>
-                            <span className="font-mono text-gold">{formatPrice(it.unitPriceETB * it.quantity)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="border-t border-forest-light/20 pt-3 flex justify-between font-bold text-sm">
-                      <span>Total Paid:</span>
-                      <span className="text-gold font-mono">{formatPrice(selectedOrderDetails.totalETB)}</span>
-                    </div>
-                  </div>
-
-                  <div className="pt-3 flex justify-end">
-                    <button
-                      onClick={() => setSelectedOrderDetails(null)}
-                      className="px-4 py-2 bg-gold text-forest-dark text-xs uppercase font-bold hover:bg-gold-light"
-                    >
-                      Close Details
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
         )}
 
         {/* ========================================================================= */}
-        {/* TAB 6: TELEBIRR, PAYMENTS & STORE INFO                                    */}
+        {/* TAB 7: PAYMENTS, TELEBIRR, SECURITY & REAL-TIME ORDER ALERTS              */}
         {/* ========================================================================= */}
         {activeTab === 'settings' && (
           <form onSubmit={handleSaveSettings} className="space-y-6">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <h2 className="text-xl font-serif text-cream">Business & Payment Settings</h2>
+                <h2 className="text-xl font-serif text-cream">Telebirr, Delivery & Order Alert Settings</h2>
                 <p className="text-xs text-cream/60">
-                  Update merchant accounts (Telebirr, CBE Birr), concierge contacts, and address.
+                  Manage Ethiopian payment accounts, owner passcode, and Telegram instant phone notifications.
                 </p>
               </div>
-
               <button
                 type="submit"
-                className="px-6 py-2.5 bg-gold text-forest-dark text-xs uppercase tracking-widest font-bold hover:bg-gold-light flex items-center gap-2 transition-all shadow-lg"
+                className="px-6 py-2.5 bg-gold text-forest-dark text-xs uppercase tracking-widest font-bold hover:bg-gold-light flex items-center gap-2 self-start shadow-lg"
               >
                 <Save className="w-4 h-4" />
-                <span>Save Payment Settings</span>
+                <span>Save Settings</span>
               </button>
             </div>
 
             {settingsSaved && (
               <div className="p-3 bg-emerald-900/60 border border-emerald-500/50 text-emerald-200 text-xs flex items-center gap-2">
                 <CheckCircle className="w-4 h-4 text-emerald-400" />
-                <span>Settings updated successfully!</span>
+                <span>All payment and alert settings saved!</span>
               </div>
             )}
 
-            {/* Official Brand Contact Info */}
-            <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
-              <h3 className="text-sm uppercase tracking-wider text-gold font-medium border-b border-forest-light/20 pb-2">
-                Verified Brand Contact Information
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* Instant Order Phone Alerts (Telegram Bot / Webhook) */}
+            <div className="p-6 bg-forest border border-gold/40 space-y-4">
+              <div className="flex items-start justify-between gap-4 border-b border-forest-light/20 pb-3">
                 <div>
-                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                    Customer Service Phone *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={draftSettings.contactPhone}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, contactPhone: e.target.value })}
-                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
-                  />
-                  <p className="text-[10px] text-cream/50 mt-1">Official: +251 959 631 562</p>
-                </div>
-                <div>
-                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                    WhatsApp Concierge Phone *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={draftSettings.whatsappPhone}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, whatsappPhone: e.target.value })}
-                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
-                  />
-                  <p className="text-[10px] text-cream/50 mt-1">Used for 1-click WhatsApp orders</p>
-                </div>
-                <div>
-                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                    Official Email *
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={draftSettings.contactEmail}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, contactEmail: e.target.value })}
-                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                  />
-                  <p className="text-[10px] text-cream/50 mt-1">Official: info@qalosnaturals.com</p>
+                  <h3 className="text-sm uppercase tracking-wider text-gold font-semibold flex items-center gap-2">
+                    <Send className="w-4 h-4" />
+                    <span>Instant New-Order Alerts to Your Phone (Telegram / Webhook)</span>
+                  </h3>
+                  <p className="text-xs text-cream/70 mt-1">
+                    Get notified immediately on Telegram whenever a customer submits an order from their phone or computer.
+                  </p>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                    Store Address / Location
+                    Telegram Bot Token (from @BotFather)
                   </label>
                   <input
                     type="text"
-                    value={draftSettings.businessAddress}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, businessAddress: e.target.value })}
+                    value={draftSettings.telegramBotToken || ''}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, telegramBotToken: e.target.value })}
+                    placeholder="e.g. 1234567890:AAF... (Optional)"
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                    Your Telegram Chat ID (from @userinfobot)
+                  </label>
+                  <input
+                    type="text"
+                    value={draftSettings.telegramChatId || ''}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, telegramChatId: e.target.value })}
+                    placeholder="e.g. 987654321 (Optional)"
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                  Order Webhook URL (Optional — Discord / Zapier / Make / Custom Endpoint)
+                </label>
+                <input
+                  type="url"
+                  value={draftSettings.orderWebhookUrl || ''}
+                  onChange={(e) => setDraftSettings({ ...draftSettings, orderWebhookUrl: e.target.value })}
+                  placeholder="https://..."
+                  className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
+                />
+              </div>
+            </div>
+
+            {/* Verified Contact Information */}
+            <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
+              <h3 className="text-sm uppercase tracking-wider text-gold font-medium border-b border-forest-light/20 pb-2">
+                Store Contact & Delivery Configuration
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Customer Care Phone *</label>
+                  <input
+                    type="text"
+                    required
+                    value={draftSettings.phone}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, phone: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">WhatsApp Order Digits *</label>
+                  <input
+                    type="text"
+                    required
+                    value={draftSettings.whatsappNumber}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, whatsappNumber: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Official Email *</label>
+                  <input
+                    type="email"
+                    required
+                    value={draftSettings.email}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, email: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Business Address</label>
+                  <input
+                    type="text"
+                    value={draftSettings.location}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, location: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Concierge Hours</label>
+                  <input
+                    type="text"
+                    value={draftSettings.hours}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, hours: e.target.value })}
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                    Operating Hours
+                    Free Addis Shipping Threshold (ETB)
                   </label>
                   <input
-                    type="text"
-                    value={draftSettings.operatingHours}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, operatingHours: e.target.value })}
-                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                    type="number"
+                    value={draftSettings.freeShippingThresholdETB}
+                    onChange={(e) =>
+                      setDraftSettings({ ...draftSettings, freeShippingThresholdETB: Number(e.target.value) })
+                    }
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
                   />
                 </div>
               </div>
             </div>
 
-            {/* Ethiopian Payment Methods */}
+            {/* Ethiopian Payment Merchant Accounts */}
             <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
               <h3 className="text-sm uppercase tracking-wider text-gold font-medium border-b border-forest-light/20 pb-2">
-                Ethiopian Payment Merchant Credentials
+                Telebirr & Commercial Bank of Ethiopia Credentials
               </h3>
-              <p className="text-xs text-cream/60">
-                Customers receive these verified account numbers on the checkout screen to complete payments.
-              </p>
-
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                {/* Telebirr */}
                 <div className="p-4 bg-forest-dark/60 border border-forest-light/30 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-xs text-cream">Telebirr Merchant Payment</span>
-                    <span className="text-[10px] px-2 py-0.5 bg-emerald-900/50 text-emerald-300 font-mono">
-                      Active
-                    </span>
-                  </div>
+                  <span className="font-bold text-xs text-cream block">Telebirr Checkout Account</span>
                   <div>
                     <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
-                      Telebirr Phone / Merchant ID
+                      Telebirr Phone / Shortcode
                     </label>
                     <input
                       type="text"
-                      value={draftSettings.telebirrNumber}
-                      onChange={(e) => setDraftSettings({ ...draftSettings, telebirrNumber: e.target.value })}
+                      value={draftSettings.telebirrPhone}
+                      onChange={(e) => setDraftSettings({ ...draftSettings, telebirrPhone: e.target.value })}
                       className="w-full bg-forest border border-forest-light/40 px-3 py-1.5 text-xs text-cream focus:outline-none focus:border-gold font-mono"
                     />
                   </div>
                   <div>
                     <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
-                      Account Registered Name
+                      Registered Merchant Name
                     </label>
                     <input
                       type="text"
-                      value={draftSettings.telebirrAccountName}
-                      onChange={(e) => setDraftSettings({ ...draftSettings, telebirrAccountName: e.target.value })}
+                      value={draftSettings.telebirrMerchantName}
+                      onChange={(e) => setDraftSettings({ ...draftSettings, telebirrMerchantName: e.target.value })}
                       className="w-full bg-forest border border-forest-light/40 px-3 py-1.5 text-xs text-cream focus:outline-none focus:border-gold"
                     />
                   </div>
                 </div>
 
-                {/* CBE Birr */}
                 <div className="p-4 bg-forest-dark/60 border border-forest-light/30 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-xs text-cream">Commercial Bank of Ethiopia (CBE)</span>
-                    <span className="text-[10px] px-2 py-0.5 bg-emerald-900/50 text-emerald-300 font-mono">
-                      Active
-                    </span>
-                  </div>
+                  <span className="font-bold text-xs text-cream block">Commercial Bank of Ethiopia (CBE)</span>
                   <div>
                     <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
                       CBE Account Number
@@ -1926,7 +2251,7 @@ export const AdminView: React.FC = () => {
                   </div>
                   <div>
                     <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
-                      CBE Account Name
+                      CBE Account Holder Name
                     </label>
                     <input
                       type="text"
@@ -1937,19 +2262,38 @@ export const AdminView: React.FC = () => {
                   </div>
                 </div>
               </div>
+            </div>
 
-              <div className="pt-2">
-                <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                  Free Shipping Minimum Threshold (ETB)
-                </label>
-                <input
-                  type="number"
-                  value={draftSettings.freeShippingThresholdETB}
-                  onChange={(e) =>
-                    setDraftSettings({ ...draftSettings, freeShippingThresholdETB: Number(e.target.value) })
-                  }
-                  className="w-48 bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
-                />
+            {/* Security & Maintenance */}
+            <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
+              <h3 className="text-sm uppercase tracking-wider text-gold font-medium border-b border-forest-light/20 pb-2 flex items-center gap-2">
+                <KeyRound className="w-4 h-4" />
+                <span>Portal Security & Data Reset</span>
+              </h3>
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                    Admin Portal Passcode (/admin)
+                  </label>
+                  <input
+                    type="text"
+                    value={draftSettings.adminPasscode}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, adminPasscode: e.target.value })}
+                    className="w-64 bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm('Reset all store catalog, orders, and theme edits to factory defaults?')) {
+                      resetAllToDefault();
+                    }
+                  }}
+                  className="px-4 py-2 border border-red-500/40 text-red-300 hover:bg-red-900/30 text-xs flex items-center gap-1.5 transition-colors self-start"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Factory Reset All Data</span>
+                </button>
               </div>
             </div>
 
@@ -1959,10 +2303,658 @@ export const AdminView: React.FC = () => {
                 className="px-8 py-3 bg-gold text-forest-dark text-xs uppercase tracking-widest font-bold hover:bg-gold-light flex items-center gap-2 transition-all shadow-xl"
               >
                 <Save className="w-4 h-4" />
-                <span>Save All Settings</span>
+                <span>Save All Store Settings</span>
               </button>
             </div>
           </form>
+        )}
+
+        {/* ========================================================================= */}
+        {/* MODALS: PRODUCT EDITOR, INGREDIENT EDITOR, FAQ, ORDER DETAILS & PRINT     */}
+        {/* ========================================================================= */}
+
+        {/* Product Edit Modal */}
+        {editingProduct && (
+          <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 overflow-y-auto">
+            <div className="bg-forest border border-gold/40 w-full max-w-3xl my-8 p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
+              <div className="flex items-center justify-between border-b border-forest-light/30 pb-3">
+                <div>
+                  <h3 className="text-lg font-serif text-cream">
+                    {isCreatingProduct ? 'Add New Botanical Product' : `Edit: ${editingProduct.name}`}
+                  </h3>
+                  <p className="text-[11px] text-cream/60">Updates shop grid, product page, and active carts live.</p>
+                </div>
+                <button onClick={() => setEditingProduct(null)} className="p-1 text-cream/60 hover:text-white">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveProduct} className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                      Product Name (English) *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editingProduct.name}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                      Product Name (Amharic) *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editingProduct.nameAmharic}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, nameAmharic: e.target.value })}
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Subtitle</label>
+                    <input
+                      type="text"
+                      value={editingProduct.subtitle}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, subtitle: e.target.value })}
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Category</label>
+                    <select
+                      value={editingProduct.category}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, category: e.target.value as Product['category'] })}
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                    >
+                      <option value="oil">Oil</option>
+                      <option value="mask">Hair Mask</option>
+                      <option value="set">Ritual Set</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Ritual Stage</label>
+                    <select
+                      value={editingProduct.ritualStage}
+                      onChange={(e) =>
+                        setEditingProduct({
+                          ...editingProduct,
+                          ritualStage: e.target.value as Product['ritualStage'],
+                        })
+                      }
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                    >
+                      <option value="Step 1: Pre-Wash">Step 1: Pre-Wash</option>
+                      <option value="Step 2: Weekly Mask">Step 2: Weekly Mask</option>
+                      <option value="Step 3: Post-Wash">Step 3: Post-Wash</option>
+                      <option value="The Complete Regimen">The Complete Regimen</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Stock Units *</label>
+                    <input
+                      type="number"
+                      required
+                      value={editingProduct.stock}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, stock: Number(e.target.value) })}
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
+                    />
+                  </div>
+                </div>
+
+                {/* Sizes & Prices */}
+                <div className="p-4 bg-forest-dark/60 border border-forest-light/30 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] uppercase tracking-wider text-gold font-semibold">
+                      Sizes & Pricing Variants
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleAddSize}
+                      className="px-2.5 py-1 bg-gold/20 text-gold hover:bg-gold hover:text-forest-dark text-[10px] uppercase font-bold"
+                    >
+                      + Add Size Option
+                    </button>
+                  </div>
+
+                  {editingProduct.sizes.map((sz, idx) => (
+                    <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                      <input
+                        type="text"
+                        placeholder="Size Name"
+                        value={sz.name}
+                        onChange={(e) => handleSizeChange(idx, 'name', e.target.value)}
+                        className="col-span-4 bg-forest border border-forest-light/40 px-2.5 py-1.5 text-xs text-cream"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Volume (e.g. 250 mL)"
+                        value={sz.volume}
+                        onChange={(e) => handleSizeChange(idx, 'volume', e.target.value)}
+                        className="col-span-3 bg-forest border border-forest-light/40 px-2.5 py-1.5 text-xs text-cream"
+                      />
+                      <input
+                        type="number"
+                        placeholder="ETB"
+                        value={sz.priceETB}
+                        onChange={(e) => handleSizeChange(idx, 'priceETB', Number(e.target.value))}
+                        className="col-span-2 bg-forest border border-forest-light/40 px-2.5 py-1.5 text-xs text-gold font-mono"
+                      />
+                      <input
+                        type="number"
+                        placeholder="USD"
+                        value={sz.priceUSD}
+                        onChange={(e) => handleSizeChange(idx, 'priceUSD', Number(e.target.value))}
+                        className="col-span-2 bg-forest border border-forest-light/40 px-2.5 py-1.5 text-xs text-cream font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveSize(idx)}
+                        disabled={editingProduct.sizes.length <= 1}
+                        className="col-span-1 text-center text-red-400 disabled:opacity-30"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 mx-auto" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <ImageUploadField
+                  label="Primary Product Image"
+                  value={editingProduct.primaryImage}
+                  onChange={(url) => setEditingProduct({ ...editingProduct, primaryImage: url })}
+                />
+
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                    Short Card Summary
+                  </label>
+                  <input
+                    type="text"
+                    value={editingProduct.shortDescription}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, shortDescription: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                    Full Product Description
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={editingProduct.fullDescription}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, fullDescription: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                    Ingredients List (comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingProduct.ingredients.join(', ')}
+                    onChange={(e) =>
+                      setEditingProduct({
+                        ...editingProduct,
+                        ingredients: e.target.value.split(',').map((s) => s.trim()).filter(Boolean),
+                      })
+                    }
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                      Directions (English)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={editingProduct.directionsEN}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, directionsEN: e.target.value })}
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                      Directions (Amharic)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={editingProduct.directionsAM}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, directionsAM: e.target.value })}
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-6 pt-1">
+                  <label className="flex items-center gap-2 cursor-pointer text-xs">
+                    <input
+                      type="checkbox"
+                      checked={editingProduct.inStock}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, inStock: e.target.checked })}
+                      className="w-4 h-4 accent-gold"
+                    />
+                    <span>Available In Stock</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer text-xs">
+                    <input
+                      type="checkbox"
+                      checked={editingProduct.featured}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, featured: e.target.checked })}
+                      className="w-4 h-4 accent-gold"
+                    />
+                    <span>Featured Product</span>
+                  </label>
+                </div>
+
+                <div className="flex items-center justify-end gap-3 pt-4 border-t border-forest-light/30">
+                  <button
+                    type="button"
+                    onClick={() => setEditingProduct(null)}
+                    className="px-4 py-2 border border-forest-light/40 text-cream/70 hover:text-white text-xs uppercase"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-6 py-2 bg-gold text-forest-dark text-xs uppercase font-bold hover:bg-gold-light flex items-center gap-2"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>Save Product</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Ingredient Edit Modal */}
+        {editingIngredient && (
+          <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 overflow-y-auto">
+            <div className="bg-forest border border-gold/40 w-full max-w-xl my-8 p-6 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-forest-light/30 pb-3">
+                <h3 className="text-lg font-serif text-cream">
+                  {isCreatingIngredient ? 'Add Botanical Ingredient' : `Edit: ${editingIngredient.commonName}`}
+                </h3>
+                <button onClick={() => setEditingIngredient(null)} className="p-1 text-cream/60 hover:text-white">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveIngredient} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Common Name *</label>
+                    <input
+                      type="text"
+                      required
+                      value={editingIngredient.commonName}
+                      onChange={(e) => setEditingIngredient({ ...editingIngredient, commonName: e.target.value })}
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Amharic Name *</label>
+                    <input
+                      type="text"
+                      required
+                      value={editingIngredient.amharicName}
+                      onChange={(e) => setEditingIngredient({ ...editingIngredient, amharicName: e.target.value })}
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Botanical Latin Name</label>
+                    <input
+                      type="text"
+                      value={editingIngredient.botanicalName}
+                      onChange={(e) => setEditingIngredient({ ...editingIngredient, botanicalName: e.target.value })}
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold italic"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Category</label>
+                    <select
+                      value={editingIngredient.category}
+                      onChange={(e) =>
+                        setEditingIngredient({
+                          ...editingIngredient,
+                          category: e.target.value as Ingredient['category'],
+                        })
+                      }
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                    >
+                      <option value="Oil">Oil</option>
+                      <option value="Herbal Powder">Herbal Powder</option>
+                      <option value="Botanical Seed">Botanical Seed</option>
+                      <option value="Aromatic Spice">Aromatic Spice</option>
+                    </select>
+                  </div>
+                </div>
+
+                <ImageUploadField
+                  label="Ingredient Macro Photography"
+                  value={editingIngredient.image}
+                  onChange={(url) => setEditingIngredient({ ...editingIngredient, image: url })}
+                />
+
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                    Traditional Ethiopian Wisdom
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editingIngredient.traditionalEthiopianWisdom}
+                    onChange={(e) =>
+                      setEditingIngredient({ ...editingIngredient, traditionalEthiopianWisdom: e.target.value })
+                    }
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">How We Formulate It</label>
+                  <textarea
+                    rows={2}
+                    value={editingIngredient.howWeUseIt}
+                    onChange={(e) => setEditingIngredient({ ...editingIngredient, howWeUseIt: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                    Benefits (comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingIngredient.hairBenefits.join(', ')}
+                    onChange={(e) =>
+                      setEditingIngredient({
+                        ...editingIngredient,
+                        hairBenefits: e.target.value.split(',').map((s) => s.trim()).filter(Boolean),
+                      })
+                    }
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-3 pt-3 border-t border-forest-light/30">
+                  <button
+                    type="button"
+                    onClick={() => setEditingIngredient(null)}
+                    className="px-4 py-2 border border-forest-light/40 text-cream/70 hover:text-white text-xs uppercase"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 bg-gold text-forest-dark text-xs uppercase font-bold hover:bg-gold-light"
+                  >
+                    Save Ingredient
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* FAQ Edit Modal */}
+        {editingFaq && (
+          <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+            <div className="bg-forest border border-gold/40 w-full max-w-xl p-6 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-forest-light/30 pb-3">
+                <h3 className="text-lg font-serif text-cream">
+                  {isCreatingFaq ? 'Add New FAQ' : 'Edit FAQ'}
+                </h3>
+                <button onClick={() => setEditingFaq(null)} className="p-1 text-cream/60 hover:text-white">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <form onSubmit={handleSaveFaq} className="space-y-4">
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Question *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingFaq.question}
+                    onChange={(e) => setEditingFaq({ ...editingFaq, question: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Answer *</label>
+                  <textarea
+                    rows={4}
+                    required
+                    value={editingFaq.answer}
+                    onChange={(e) => setEditingFaq({ ...editingFaq, answer: e.target.value })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+                <div className="flex items-center justify-end gap-3 pt-3 border-t border-forest-light/30">
+                  <button
+                    type="button"
+                    onClick={() => setEditingFaq(null)}
+                    className="px-4 py-2 border border-forest-light/40 text-cream/70 hover:text-white text-xs uppercase"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 bg-gold text-forest-dark text-xs uppercase font-bold hover:bg-gold-light"
+                  >
+                    Save FAQ
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Order Detail Modal */}
+        {selectedOrderDetails && (
+          <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+            <div className="bg-forest border border-gold/40 w-full max-w-lg p-6 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-forest-light/30 pb-3">
+                <div>
+                  <h3 className="text-lg font-serif text-cream">Order #{selectedOrderDetails.id}</h3>
+                  <span className="text-[10px] text-cream/50">
+                    {new Date(selectedOrderDetails.createdAt).toLocaleString()}
+                  </span>
+                </div>
+                <button
+                  onClick={() => setSelectedOrderDetails(null)}
+                  className="p-1 text-cream/60 hover:text-white"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2 text-cream/75 bg-forest-dark/50 p-3 border border-forest-light/20">
+                  <div>
+                    Customer: <strong className="text-cream">{selectedOrderDetails.customerName}</strong>
+                  </div>
+                  <div>
+                    Phone: <strong className="text-gold font-mono">{selectedOrderDetails.customerPhone}</strong>
+                  </div>
+                  <div>
+                    City: <strong className="text-cream">{selectedOrderDetails.city}</strong>
+                  </div>
+                  <div>
+                    Method: <strong className="text-emerald-300 uppercase">{selectedOrderDetails.paymentMethod}</strong>
+                  </div>
+                  <div className="col-span-2">
+                    Address: <strong className="text-cream">{selectedOrderDetails.subcityOrAddress}</strong>
+                  </div>
+                  {selectedOrderDetails.paymentReference && (
+                    <div className="col-span-2">
+                      Payment Ref: <strong className="text-gold font-mono">{selectedOrderDetails.paymentReference}</strong>
+                    </div>
+                  )}
+                  {selectedOrderDetails.notes && (
+                    <div className="col-span-2 text-amber-200">
+                      Notes: <em>{selectedOrderDetails.notes}</em>
+                    </div>
+                  )}
+                </div>
+
+                <div className="border-t border-forest-light/20 pt-3">
+                  <h4 className="font-semibold text-gold uppercase text-[10px] tracking-wider mb-2">Ordered Items</h4>
+                  <div className="space-y-2">
+                    {selectedOrderDetails.items.map((it, idx) => (
+                      <div key={idx} className="flex justify-between items-center text-xs">
+                        <span>
+                          {it.productName} × {it.quantity}
+                          <span className="text-[10px] text-cream/50 ml-1">({it.sizeName})</span>
+                        </span>
+                        <span className="font-mono text-gold">
+                          {formatPrice(it.unitPriceETB * it.quantity)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="border-t border-forest-light/20 pt-3 space-y-1 text-xs">
+                  <div className="flex justify-between text-cream/70">
+                    <span>Delivery Fee:</span>
+                    <span className="font-mono">{formatPrice(selectedOrderDetails.deliveryFeeETB)}</span>
+                  </div>
+                  <div className="flex justify-between font-bold text-sm">
+                    <span>Total Amount:</span>
+                    <span className="text-gold font-mono">{formatPrice(selectedOrderDetails.totalETB)}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-3 flex items-center justify-between gap-2 border-t border-forest-light/20">
+                <a
+                  href={getWhatsAppOrderLink(selectedOrderDetails)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold uppercase flex items-center gap-1.5"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>WhatsApp Customer</span>
+                </a>
+                <button
+                  onClick={() => {
+                    setPrintableOrder(selectedOrderDetails);
+                    setSelectedOrderDetails(null);
+                  }}
+                  className="px-4 py-2 border border-gold/40 text-gold hover:bg-gold/10 text-xs uppercase font-bold flex items-center gap-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print Slip</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Printable Packing Slip / Invoice Modal */}
+        {printableOrder && (
+          <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+            <div className="bg-white text-[#102719] w-full max-w-md p-8 space-y-5 shadow-2xl">
+              <div className="flex items-start justify-between border-b-2 border-[#193522] pb-4">
+                <div>
+                  <h2 className="text-xl font-serif font-bold tracking-wider uppercase">{siteSettings.brandName}</h2>
+                  <p className="text-[10px] tracking-[0.2em] uppercase text-[#193522]/70">
+                    {siteSettings.brandSubtitle} · {siteSettings.location}
+                  </p>
+                </div>
+                <div className="text-right font-mono text-xs">
+                  <div className="font-bold">PACKING SLIP</div>
+                  <div>#{printableOrder.id}</div>
+                  <div className="text-[10px] text-gray-500">
+                    {new Date(printableOrder.createdAt).toLocaleDateString()}
+                  </div>
+                </div>
+              </div>
+
+              <div className="text-xs space-y-1">
+                <div>
+                  <strong>Deliver To:</strong> {printableOrder.customerName}
+                </div>
+                <div>
+                  <strong>Phone:</strong> {printableOrder.customerPhone}
+                </div>
+                <div>
+                  <strong>Destination:</strong> {printableOrder.city} — {printableOrder.subcityOrAddress}
+                </div>
+                <div>
+                  <strong>Payment:</strong> <span className="uppercase">{printableOrder.paymentMethod}</span>{' '}
+                  {printableOrder.paymentReference && `(Ref: ${printableOrder.paymentReference})`}
+                </div>
+              </div>
+
+              <table className="w-full text-xs border-y border-gray-300">
+                <thead>
+                  <tr className="text-left border-b border-gray-300 text-[10px] uppercase">
+                    <th className="py-2">Product</th>
+                    <th className="py-2 text-center">Qty</th>
+                    <th className="py-2 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {printableOrder.items.map((it, idx) => (
+                    <tr key={idx} className="border-b border-gray-100">
+                      <td className="py-2">
+                        <div className="font-semibold">{it.productName}</div>
+                        <div className="text-[10px] text-gray-500">{it.sizeName}</div>
+                      </td>
+                      <td className="py-2 text-center font-mono">{it.quantity}</td>
+                      <td className="py-2 text-right font-mono">
+                        {(it.unitPriceETB * it.quantity).toLocaleString()} ETB
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <div className="text-xs space-y-1 text-right">
+                <div>Delivery: {printableOrder.deliveryFeeETB.toLocaleString()} ETB</div>
+                <div className="text-sm font-bold">Total: {printableOrder.totalETB.toLocaleString()} ETB</div>
+              </div>
+
+              <div className="text-[10px] text-center text-gray-500 pt-2 border-t border-gray-200">
+                {siteSettings.phone} · {siteSettings.email} · {siteSettings.website}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 print:hidden">
+                <button
+                  onClick={() => setPrintableOrder(null)}
+                  className="px-4 py-2 border border-gray-300 text-xs uppercase text-gray-700"
+                >
+                  Close
+                </button>
+                <button
+                  onClick={() => window.print()}
+                  className="px-5 py-2 bg-[#193522] text-white text-xs uppercase font-bold flex items-center gap-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print Slip</span>
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
     </div>

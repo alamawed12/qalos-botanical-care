@@ -1,7 +1,7 @@
 import React from 'react';
 import { useStore } from '../../context/StoreContext';
 import { BrandLogo } from '../common/BrandLogo';
-import { Phone, Mail, Globe, Shield } from 'lucide-react';
+import { Phone, Mail, Globe } from 'lucide-react';
 
 export const Footer: React.FC = () => {
   const { navigate, siteSettings } = useStore();
@@ -85,15 +85,6 @@ export const Footer: React.FC = () => {
               <Globe className="w-3.5 h-3.5 text-gold flex-shrink-0" />
               <span>{siteSettings.website}</span>
             </a>
-
-            <button
-              onClick={() => navigate('admin')}
-              className="inline-flex items-center gap-1 text-[11px] text-gold/85 hover:text-gold border border-gold/30 hover:border-gold px-2.5 py-1 rounded-full transition-all"
-              title="Open Owner Admin Dashboard & Website Editor"
-            >
-              <Shield className="w-3 h-3" />
-              <span>Admin</span>
-            </button>
           </div>
         </div>
 
