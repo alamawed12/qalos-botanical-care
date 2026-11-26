@@ -23,6 +23,7 @@ export const CheckoutView: React.FC = () => {
     cartTotalETB,
     formatPrice,
     placeOrder,
+    placeWhatsAppOrder,
     navigate,
     showNotification,
   } = useStore();
@@ -41,16 +42,20 @@ export const CheckoutView: React.FC = () => {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Delivery fee calculation
+  // Delivery fee calculation driven dynamically by Admin settings
   const freeShippingLimit = siteSettings.freeShippingThresholdETB || 3000;
+  const addisFee = siteSettings.addisDeliveryFeeETB ?? 150;
+  const regionalFee = siteSettings.regionalDeliveryFeeETB ?? 250;
+  const intlFee = siteSettings.internationalDeliveryFeeETB ?? 3200;
+
   const deliveryFee =
     form.deliveryMethod === 'addis-express'
       ? cartSubtotalETB >= freeShippingLimit
         ? 0
-        : 150
+        : addisFee
       : form.deliveryMethod === 'regional-ethiopia'
-      ? 250
-      : 3200; // DHL international
+      ? regionalFee
+      : intlFee;
 
   const grandTotalETB = cartTotalETB + deliveryFee;
 
@@ -79,22 +84,19 @@ export const CheckoutView: React.FC = () => {
     }
 
     setIsSubmitting(true);
-
-    setTimeout(() => {
-      placeOrder({
-        customerName: form.customerName,
-        customerEmail: form.customerEmail,
-        customerPhone: form.customerPhone,
-        city: form.city,
-        subcityOrAddress: form.subcityOrAddress,
-        deliveryMethod: form.deliveryMethod,
-        deliveryFeeETB: deliveryFee,
-        paymentMethod: form.paymentMethod,
-        paymentReference: form.paymentReference || undefined,
-        notes: form.notes || undefined,
-      });
-      setIsSubmitting(false);
-    }, 800);
+    placeOrder({
+      customerName: form.customerName,
+      customerEmail: form.customerEmail,
+      customerPhone: form.customerPhone,
+      city: form.city,
+      subcityOrAddress: form.subcityOrAddress,
+      deliveryMethod: form.deliveryMethod,
+      deliveryFeeETB: deliveryFee,
+      paymentMethod: form.paymentMethod,
+      paymentReference: form.paymentReference || undefined,
+      notes: form.notes || undefined,
+    });
+    setIsSubmitting(false);
   };
 
   const handleWhatsAppInstantCheckout = () => {
@@ -105,7 +107,24 @@ export const CheckoutView: React.FC = () => {
       )
       .join('%0A');
 
-    const msg = `Hello QALOS Botanical Care!%0A%0AI would like to place an order:%0A%0A*Customer:* ${form.customerName || 'Customer'}%0A*Phone:* ${form.customerPhone || 'Not provided'}%0A*Delivery City:* ${form.city}%0A*Address:* ${form.subcityOrAddress || 'To be specified'}%0A%0A*Items:*%0A${itemsList}%0A%0A*Subtotal:* ${formatPrice(cartSubtotalETB)}%0A*Delivery Fee:* ${formatPrice(deliveryFee)}%0A*Total:* ${formatPrice(grandTotalETB)}%0A*Payment Method:* ${form.paymentMethod}%0A%0APlease confirm my order. Thank you!`;
+    const recordedOrder = placeWhatsAppOrder({
+      customerName: form.customerName,
+      customerEmail: form.customerEmail,
+      customerPhone: form.customerPhone,
+      city: form.city,
+      subcityOrAddress: form.subcityOrAddress,
+      deliveryMethod: form.deliveryMethod,
+      deliveryFeeETB: deliveryFee,
+      items: cart.map((c) => ({
+        product: c.product,
+        selectedSize: c.selectedSize,
+        quantity: c.quantity,
+      })),
+      notes: form.notes || undefined,
+      clearCartAfter: true,
+    });
+
+    const msg = `Hello ${siteSettings.brandName}!%0A%0AI would like to place Order *#${recordedOrder.id}*:%0A%0A*Customer:* ${form.customerName || 'Customer'}%0A*Phone:* ${form.customerPhone || 'Not provided'}%0A*Delivery City:* ${form.city}%0A*Address:* ${form.subcityOrAddress || 'To be specified'}%0A%0A*Items:*%0A${itemsList}%0A%0A*Subtotal:* ${formatPrice(cartSubtotalETB)}%0A*Delivery Fee:* ${formatPrice(deliveryFee)}%0A*Total:* ${formatPrice(grandTotalETB)}%0A*Payment Method:* ${form.paymentMethod}%0A%0APlease confirm my order. Thank you!`;
     const whatsappDigits = siteSettings.whatsappNumber.replace(/[^0-9]/g, '') || '251959631562';
     window.open(`https://wa.me/${whatsappDigits}?text=${msg}`, '_blank');
   };
@@ -225,13 +244,13 @@ export const CheckoutView: React.FC = () => {
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                   >
                     <option value="addis-express">
-                      Addis Ababa Express Courier ({cartSubtotalETB >= freeShippingLimit ? 'Free' : '150 ETB'})
+                      Addis Ababa Express Courier ({cartSubtotalETB >= freeShippingLimit ? 'Free' : formatPrice(addisFee)})
                     </option>
                     <option value="regional-ethiopia">
-                      Regional Ethiopian Dispatch (250 ETB)
+                      Regional Ethiopian Dispatch ({formatPrice(regionalFee)})
                     </option>
                     <option value="dhl-international">
-                      International DHL Express Diaspora ($35 / 3,200 ETB)
+                      International DHL Express Diaspora ({formatPrice(intlFee)})
                     </option>
                   </select>
                 </div>

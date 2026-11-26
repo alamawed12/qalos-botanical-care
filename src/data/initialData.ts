@@ -1,4 +1,4 @@
-import { Product, Ingredient, Review, Order, SiteSettings, FaqItem } from '../types';
+import { Product, Ingredient, Review, Order, SiteSettings, FaqItem, PromoCode } from '../types';
 
 export const INITIAL_PRODUCTS: Product[] = [
   {
@@ -450,6 +450,9 @@ export const INITIAL_SITE_SETTINGS: SiteSettings = {
   location: 'Addis Ababa, Ethiopia',
   hours: 'Monday – Saturday: 9:00 AM – 7:00 PM (EAT)',
   freeShippingThresholdETB: 3000,
+  addisDeliveryFeeETB: 150,
+  regionalDeliveryFeeETB: 250,
+  internationalDeliveryFeeETB: 3200,
   telebirrMerchantName: 'QALOS Botanical Care (Configured upon merchant activation)',
   telebirrPhone: '+251 959 631 562',
   cbeAccountName: 'QALOS Botanical Care',
@@ -458,7 +461,33 @@ export const INITIAL_SITE_SETTINGS: SiteSettings = {
   telegramBotToken: '',
   telegramChatId: '',
   orderWebhookUrl: '',
+  supabaseUrl: '',
+  supabaseAnonKey: '',
 };
+
+export const INITIAL_PROMO_CODES: PromoCode[] = [
+  {
+    id: 'promo-1',
+    code: 'BOTANICAL10',
+    percent: 10,
+    active: true,
+    description: '10% welcome discount on pure botanical rituals',
+  },
+  {
+    id: 'promo-2',
+    code: 'HERITAGE15',
+    percent: 15,
+    active: true,
+    description: '15% Ethiopian botanical heritage promotion',
+  },
+  {
+    id: 'promo-3',
+    code: 'QALOSFIRST',
+    percent: 12,
+    active: true,
+    description: '12% first-order customer discount',
+  },
+];
 
 export const INITIAL_REVIEWS: Review[] = [
   {

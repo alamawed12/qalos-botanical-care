@@ -68,7 +68,17 @@ export interface Order {
   discountETB: number;
   totalETB: number;
   status: 'Pending' | 'Confirmed' | 'Processing' | 'Out for Delivery' | 'Delivered' | 'Cancelled';
+  paymentVerified?: boolean;
+  source?: 'web' | 'whatsapp' | 'manual';
   notes?: string;
+}
+
+export interface PromoCode {
+  id: string;
+  code: string;
+  percent: number;
+  active: boolean;
+  description: string;
 }
 
 export interface Ingredient {
@@ -193,6 +203,9 @@ export interface SiteSettings {
   location: string;
   hours: string;
   freeShippingThresholdETB: number;
+  addisDeliveryFeeETB: number;
+  regionalDeliveryFeeETB: number;
+  internationalDeliveryFeeETB: number;
   telebirrMerchantName: string;
   telebirrPhone: string;
   cbeAccountName: string;
@@ -201,4 +214,6 @@ export interface SiteSettings {
   telegramBotToken?: string;
   telegramChatId?: string;
   orderWebhookUrl?: string;
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
 }

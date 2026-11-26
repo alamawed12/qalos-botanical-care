@@ -7,7 +7,9 @@ export const QuickViewModal: React.FC = () => {
   const {
     quickViewProduct,
     setQuickViewProduct,
+    siteSettings,
     addToCart,
+    placeWhatsAppOrder,
     formatPrice,
     navigate,
   } = useStore();
@@ -27,8 +29,13 @@ export const QuickViewModal: React.FC = () => {
   };
 
   const handleWhatsAppBuy = () => {
-    const text = `Hello QALOS! I want to order ${quickViewProduct.name} (${currentSize.volume || currentSize.name}) x${quantity} for ${formatPrice(currentSize.priceETB * quantity)}.`;
-    window.open(`https://wa.me/251959631562?text=${encodeURIComponent(text)}`, '_blank');
+    const recorded = placeWhatsAppOrder({
+      items: [{ product: quickViewProduct, selectedSize: currentSize, quantity }],
+      notes: 'Quick ordered from Quick View Modal via WhatsApp.',
+    });
+    const text = `Hello ${siteSettings.brandName}! I want to place Order #${recorded.id}: ${quickViewProduct.name} (${currentSize.volume || currentSize.name}) x${quantity} for ${formatPrice(currentSize.priceETB * quantity)}.`;
+    const whatsappDigits = siteSettings.whatsappNumber.replace(/[^0-9]/g, '') || '251959631562';
+    window.open(`https://wa.me/${whatsappDigits}?text=${encodeURIComponent(text)}`, '_blank');
   };
 
   const handleFullDetails = () => {

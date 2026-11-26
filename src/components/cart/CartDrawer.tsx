@@ -15,6 +15,7 @@ export const CartDrawer: React.FC = () => {
     cartTotalETB,
     appliedPromo,
     applyPromoCode,
+    placeWhatsAppOrder,
     formatPrice,
     navigate,
   } = useStore();
@@ -46,7 +47,7 @@ export const CartDrawer: React.FC = () => {
     navigate('checkout');
   };
 
-  // Direct WhatsApp Quick Order
+  // Direct WhatsApp Quick Order (logs order in Admin as well)
   const handleWhatsAppOrder = () => {
     if (cart.length === 0) return;
     const itemsText = cart
@@ -56,8 +57,18 @@ export const CartDrawer: React.FC = () => {
       )
       .join('%0A');
 
+    const recorded = placeWhatsAppOrder({
+      items: cart.map((c) => ({
+        product: c.product,
+        selectedSize: c.selectedSize,
+        quantity: c.quantity,
+      })),
+      notes: 'Quick ordered from Cart Drawer via WhatsApp.',
+      clearCartAfter: true,
+    });
+
     const totalText = formatPrice(cartTotalETB);
-    const msg = `Hello QALOS Botanical Care! I would like to place an order:%0A%0A${itemsText}%0A%0ATotal: ${totalText}%0A%0APlease let me know how to finalize payment and delivery. Thank you!`;
+    const msg = `Hello ${siteSettings.brandName}! I would like to place Order *#${recorded.id}*:%0A%0A${itemsText}%0A%0ATotal: ${totalText}%0A%0APlease let me know how to finalize payment and delivery. Thank you!`;
     const whatsappDigits = siteSettings.whatsappNumber.replace(/[^0-9]/g, '') || '251959631562';
     window.open(`https://wa.me/${whatsappDigits}?text=${msg}`, '_blank');
   };

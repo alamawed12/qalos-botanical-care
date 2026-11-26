@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useStore } from '../context/StoreContext';
-import { Product, Order, Ingredient, FaqItem, SiteSettings, ProductSize } from '../types';
+import { Product, Order, Ingredient, FaqItem, SiteSettings, ProductSize, PromoCode } from '../types';
 import { ImageUploadField } from '../components/admin/ImageUploadField';
 import {
   Shield,
@@ -35,6 +35,11 @@ import {
   Send,
   KeyRound,
   ArrowUpRight,
+  Copy,
+  RefreshCw,
+  Tag,
+  Cloud,
+  CheckSquare,
 } from 'lucide-react';
 
 /**
@@ -108,15 +113,20 @@ export const AdminView: React.FC = () => {
     products,
     ingredients,
     faqs,
+    promoCodes,
     siteSettings,
     orders,
     contactSubmissions,
     subscribers,
     seenOrderIds,
     newOrderCount,
+    cloudSyncEnabled,
+    cloudLastSyncedAt,
     markOrderSeen,
     markAllOrdersSeen,
     simulateIncomingOrder,
+    syncCloudOrdersNow,
+    createManualOrder,
     updateProduct,
     addProduct,
     deleteProduct,
@@ -126,10 +136,15 @@ export const AdminView: React.FC = () => {
     updateFaq,
     addFaq,
     deleteFaq,
+    addPromoCode,
+    togglePromoCode,
+    deletePromoCode,
     updateSiteSettings,
     resetAllToDefault,
     updateOrderStatus,
+    toggleOrderPaymentVerified,
     deleteOrder,
+    clearAllOrders,
     markMessageReviewed,
     deleteContactMessage,
     formatPrice,
@@ -146,6 +161,7 @@ export const AdminView: React.FC = () => {
     | 'overview'
     | 'orders'
     | 'products'
+    | 'customers'
     | 'appearance'
     | 'ingredients'
     | 'messages'
@@ -157,11 +173,33 @@ export const AdminView: React.FC = () => {
   const [isCreatingProduct, setIsCreatingProduct] = useState(false);
   const [productSearch, setProductSearch] = useState('');
 
-  // Orders search & filtering
+  // Orders search, filtering & manual logging
   const [orderFilter, setOrderFilter] = useState<string>('all');
   const [orderSearch, setOrderSearch] = useState('');
   const [selectedOrderDetails, setSelectedOrderDetails] = useState<Order | null>(null);
   const [printableOrder, setPrintableOrder] = useState<Order | null>(null);
+  const [showManualOrderModal, setShowManualOrderModal] = useState(false);
+  const [manualOrderForm, setManualOrderForm] = useState({
+    customerName: '',
+    customerPhone: '',
+    customerEmail: '',
+    city: 'Addis Ababa',
+    subcityOrAddress: '',
+    deliveryMethod: 'addis-express' as 'addis-express' | 'regional-ethiopia' | 'dhl-international',
+    deliveryFeeETB: 150,
+    paymentMethod: 'telebirr' as 'telebirr' | 'cbe-birr' | 'chapa' | 'cash-on-delivery' | 'whatsapp',
+    paymentReference: '',
+    notes: '',
+    productId: products[0]?.id || '',
+    sizeIndex: 0,
+    quantity: 1,
+  });
+
+  // Promo code creation
+  const [newPromo, setNewPromo] = useState({ code: '', percent: 10, description: '' });
+
+  // Customer search
+  const [customerSearch, setCustomerSearch] = useState('');
 
   // Ingredients editing
   const [editingIngredient, setEditingIngredient] = useState<Ingredient | null>(null);
@@ -258,6 +296,59 @@ export const AdminView: React.FC = () => {
     });
     return Object.values(map).sort((a, b) => b.revenue - a.revenue).slice(0, 5);
   }, [activeOrders]);
+
+  // Customer CRM Directory aggregated from real orders
+  const customerDirectory = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        name: string;
+        phone: string;
+        email: string;
+        city: string;
+        address: string;
+        orderCount: number;
+        totalSpentETB: number;
+        lastOrderDate: string;
+      }
+    >();
+    orders.forEach((ord) => {
+      if (ord.status === 'Cancelled') return;
+      const phoneKey = ord.customerPhone.replace(/[^0-9]/g, '') || ord.customerName.toLowerCase();
+      const existing = map.get(phoneKey);
+      if (existing) {
+        existing.orderCount += 1;
+        existing.totalSpentETB += ord.totalETB;
+        if (new Date(ord.createdAt) > new Date(existing.lastOrderDate)) {
+          existing.lastOrderDate = ord.createdAt;
+          existing.city = ord.city;
+          existing.address = ord.subcityOrAddress;
+        }
+      } else {
+        map.set(phoneKey, {
+          key: phoneKey,
+          name: ord.customerName,
+          phone: ord.customerPhone,
+          email: ord.customerEmail,
+          city: ord.city,
+          address: ord.subcityOrAddress,
+          orderCount: 1,
+          totalSpentETB: ord.totalETB,
+          lastOrderDate: ord.createdAt,
+        });
+      }
+    });
+    const list = Array.from(map.values()).sort((a, b) => b.totalSpentETB - a.totalSpentETB);
+    if (!customerSearch.trim()) return list;
+    const q = customerSearch.toLowerCase();
+    return list.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q) ||
+        c.city.toLowerCase().includes(q)
+    );
+  }, [orders, customerSearch]);
 
   // Filtered lists
   const filteredProducts = products.filter((p) => {
@@ -478,6 +569,65 @@ export const AdminView: React.FC = () => {
     showNotification('Exported orders CSV report.');
   };
 
+  // Copy Delivery Rider Dispatch Summary
+  const handleCopyDispatchText = (ord: Order) => {
+    const collectStr =
+      ord.paymentVerified || (ord.paymentMethod !== 'cash-on-delivery' && ord.paymentReference)
+        ? `PAID (${ord.paymentMethod.toUpperCase()})`
+        : `COLLECT ${ord.totalETB.toLocaleString()} ETB (${ord.paymentMethod.toUpperCase()})`;
+    const itemsStr = ord.items.map((it) => `${it.productName} (${it.sizeName}) x${it.quantity}`).join(', ');
+    const text = `QALOS DISPATCH | #${ord.id}\nCustomer: ${ord.customerName}\nPhone: ${ord.customerPhone}\nAddress: ${ord.city}, ${ord.subcityOrAddress}\nItems: ${itemsStr}\nPayment: ${collectStr}${
+      ord.notes ? `\nNotes: ${ord.notes}` : ''
+    }`;
+    navigator.clipboard?.writeText(text);
+    showNotification(`Courier dispatch text copied for #${ord.id}`);
+  };
+
+  // Submit Manual Phone/DM Order
+  const handleSubmitManualOrder = (e: React.FormEvent) => {
+    e.preventDefault();
+    const chosenProd = products.find((p) => p.id === manualOrderForm.productId) || products[0];
+    if (!chosenProd) return;
+    const chosenSize = chosenProd.sizes[manualOrderForm.sizeIndex] || chosenProd.sizes[0];
+    createManualOrder({
+      customerName: manualOrderForm.customerName,
+      customerPhone: manualOrderForm.customerPhone,
+      customerEmail: manualOrderForm.customerEmail,
+      city: manualOrderForm.city,
+      subcityOrAddress: manualOrderForm.subcityOrAddress,
+      deliveryMethod: manualOrderForm.deliveryMethod,
+      deliveryFeeETB: manualOrderForm.deliveryFeeETB,
+      paymentMethod: manualOrderForm.paymentMethod,
+      paymentReference: manualOrderForm.paymentReference || undefined,
+      items: [{ product: chosenProd, selectedSize: chosenSize, quantity: manualOrderForm.quantity }],
+      notes: manualOrderForm.notes || undefined,
+    });
+    setShowManualOrderModal(false);
+    setManualOrderForm({
+      ...manualOrderForm,
+      customerName: '',
+      customerPhone: '',
+      customerEmail: '',
+      subcityOrAddress: '',
+      paymentReference: '',
+      notes: '',
+      quantity: 1,
+    });
+  };
+
+  const handleCreatePromo = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPromo.code.trim() || newPromo.percent <= 0) return;
+    addPromoCode({
+      id: `promo-${Date.now()}`,
+      code: newPromo.code.trim().toUpperCase(),
+      percent: Math.min(90, Math.max(1, newPromo.percent)),
+      active: true,
+      description: newPromo.description.trim() || `${newPromo.percent}% discount promotion`,
+    });
+    setNewPromo({ code: '', percent: 10, description: '' });
+  };
+
   // =========================================================================
   // LOGIN GATE (/admin)
   // =========================================================================
@@ -553,22 +703,44 @@ export const AdminView: React.FC = () => {
               <Shield className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg sm:text-xl font-serif text-cream">
                   {siteSettings.brandName} · Owner Command Center
                 </h1>
-                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-950 border border-emerald-500/40 text-emerald-300 text-[9px] uppercase tracking-wider font-bold rounded-full">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                  Live Orders Active
-                </span>
+                {cloudSyncEnabled ? (
+                  <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-950 border border-emerald-500/40 text-emerald-300 text-[9px] uppercase tracking-wider font-bold rounded-full">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+                    Cloud Sync Active
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => setActiveTab('settings')}
+                    className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 bg-amber-950/70 border border-amber-500/40 text-amber-300 hover:bg-amber-900/60 text-[9px] uppercase tracking-wider font-bold rounded-full transition-colors"
+                    title="Orders currently save to this browser. Click to connect Free Cloud Sync for cross-device Vercel orders."
+                  >
+                    <Cloud className="w-2.5 h-2.5" />
+                    <span>Browser Storage · Setup Cloud Sync →</span>
+                  </button>
+                )}
               </div>
               <span className="text-[10px] text-gold uppercase tracking-wider block">
-                Full Store Control · Real-Time Notifications & CMS
+                Full Store Control · Real-Time Alerts{cloudLastSyncedAt ? ` · Cloud synced ${new Date(cloudLastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
               </span>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            {cloudSyncEnabled && (
+              <button
+                onClick={() => syncCloudOrdersNow()}
+                className="px-2.5 py-1.5 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/30 text-xs flex items-center gap-1.5 transition-colors"
+                title="Refresh orders from cloud database now"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Sync</span>
+              </button>
+            )}
+
             <button
               onClick={() => setSoundEnabled(!soundEnabled)}
               className={`px-2.5 py-1.5 border text-xs flex items-center gap-1.5 transition-colors ${
@@ -706,6 +878,18 @@ export const AdminView: React.FC = () => {
           >
             <Package className="w-3.5 h-3.5" />
             <span>Catalog & Stock ({products.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('customers')}
+            className={`px-4 sm:px-5 py-3 border-b-2 whitespace-nowrap transition-all flex items-center gap-2 ${
+              activeTab === 'customers'
+                ? 'border-gold text-gold bg-forest/40'
+                : 'border-transparent text-cream/70 hover:text-white'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Customers ({customerDirectory.length})</span>
           </button>
 
           <button
@@ -1024,9 +1208,17 @@ export const AdminView: React.FC = () => {
                     placeholder="Search ID, customer, phone..."
                     value={orderSearch}
                     onChange={(e) => setOrderSearch(e.target.value)}
-                    className="bg-forest border border-forest-light/40 pl-8 pr-3 py-1.5 text-xs text-cream placeholder-cream/40 focus:outline-none focus:border-gold w-56"
+                    className="bg-forest border border-forest-light/40 pl-8 pr-3 py-1.5 text-xs text-cream placeholder-cream/40 focus:outline-none focus:border-gold w-48 sm:w-56"
                   />
                 </div>
+
+                <button
+                  onClick={() => setShowManualOrderModal(true)}
+                  className="px-3 py-1.5 bg-gold text-forest-dark hover:bg-gold-light text-xs uppercase font-bold tracking-wider flex items-center gap-1.5 transition-all"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Log Phone / DM Order</span>
+                </button>
 
                 {newOrderCount > 0 && (
                   <button
@@ -1044,6 +1236,25 @@ export const AdminView: React.FC = () => {
                   <Download className="w-3.5 h-3.5" />
                   <span>Export CSV</span>
                 </button>
+
+                {orders.length > 0 && (
+                  <button
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Clear ALL ${orders.length} orders from the list? This cannot be undone.`
+                        )
+                      ) {
+                        clearAllOrders();
+                      }
+                    }}
+                    className="px-3 py-1.5 border border-red-500/40 text-red-300 hover:bg-red-900/40 text-xs flex items-center gap-1.5 transition-colors"
+                    title="Clear all demo and customer orders"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Clear All Orders</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1076,10 +1287,10 @@ export const AdminView: React.FC = () => {
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-forest-light/30 text-cream/60 uppercase tracking-wider text-[10px]">
-                    <th className="p-4">Order ID & Date</th>
+                    <th className="p-4">Order ID & Source</th>
                     <th className="p-4">Customer</th>
                     <th className="p-4">Delivery Address</th>
-                    <th className="p-4">Payment & Ref</th>
+                    <th className="p-4">Payment & Verification</th>
                     <th className="p-4">Items</th>
                     <th className="p-4">Total</th>
                     <th className="p-4">Status</th>
@@ -1089,8 +1300,11 @@ export const AdminView: React.FC = () => {
                 <tbody className="divide-y divide-forest-light/20">
                   {filteredOrders.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="p-8 text-center text-cream/50">
-                        No matching orders found.
+                      <td colSpan={8} className="p-10 text-center space-y-2">
+                        <p className="text-cream/60 text-sm font-serif">No orders yet.</p>
+                        <p className="text-cream/40 text-xs">
+                          New checkouts, WhatsApp orders, and phone orders will appear here automatically.
+                        </p>
                       </td>
                     </tr>
                   ) : (
@@ -1115,12 +1329,17 @@ export const AdminView: React.FC = () => {
                               )}
                               <span className="font-bold text-cream">{ord.id}</span>
                             </div>
-                            <div className="text-[10px] text-cream/50 mt-0.5">
-                              {new Date(ord.createdAt).toLocaleDateString()}{' '}
-                              {new Date(ord.createdAt).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
+                            <div className="flex items-center gap-1.5 text-[10px] text-cream/50 mt-0.5">
+                              <span>
+                                {new Date(ord.createdAt).toLocaleDateString()}{' '}
+                                {new Date(ord.createdAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                              <span className="px-1 py-0.2 bg-forest-dark text-gold/80 uppercase text-[8px] border border-forest-light/20">
+                                {ord.source || 'web'}
+                              </span>
                             </div>
                           </td>
                           <td className="p-4">
@@ -1138,9 +1357,25 @@ export const AdminView: React.FC = () => {
                             <div className="text-[9px] text-sage/70 uppercase">{ord.deliveryMethod}</div>
                           </td>
                           <td className="p-4">
-                            <span className="uppercase font-mono text-[11px] text-emerald-400 font-medium">
-                              {ord.paymentMethod}
-                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="uppercase font-mono text-[11px] text-emerald-400 font-medium">
+                                {ord.paymentMethod}
+                              </span>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleOrderPaymentVerified(ord.id);
+                                }}
+                                className={`px-1.5 py-0.5 text-[9px] font-bold uppercase border transition-all ${
+                                  ord.paymentVerified
+                                    ? 'bg-emerald-900/70 border-emerald-500/50 text-emerald-300'
+                                    : 'bg-forest-dark border-forest-light/30 text-cream/50 hover:border-gold hover:text-gold'
+                                }`}
+                                title="Click to toggle payment verified status"
+                              >
+                                {ord.paymentVerified ? 'PAID ✓' : 'VERIFY'}
+                              </button>
+                            </div>
                             {ord.paymentReference ? (
                               <div className="text-[10px] text-gold font-mono mt-0.5">
                                 Ref: {ord.paymentReference}
@@ -1176,7 +1411,14 @@ export const AdminView: React.FC = () => {
                             </select>
                           </td>
                           <td className="p-4 text-right">
-                            <div className="flex items-center justify-end gap-1.5">
+                            <div className="flex items-center justify-end gap-1">
+                              <button
+                                onClick={() => handleCopyDispatchText(ord)}
+                                className="p-1.5 bg-forest-dark text-cream/80 hover:text-gold border border-forest-light/30 rounded"
+                                title="Copy Delivery Courier Dispatch Text"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                              </button>
                               <a
                                 href={`tel:${ord.customerPhone.replace(/\s+/g, '')}`}
                                 className="p-1.5 bg-forest-dark text-cream/80 hover:text-gold border border-forest-light/30 rounded"
@@ -1367,6 +1609,221 @@ export const AdminView: React.FC = () => {
                       </td>
                     </tr>
                   ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Promo & Discount Codes Manager */}
+            <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-forest-light/20 pb-3">
+                <div>
+                  <h3 className="text-base font-serif text-cream flex items-center gap-2">
+                    <Tag className="w-4 h-4 text-gold" />
+                    <span>Promo & Influencer Discount Codes</span>
+                  </h3>
+                  <p className="text-xs text-cream/60">
+                    Create active discount codes that customers apply inside the Shopping Bag drawer.
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleCreatePromo} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                <div className="sm:col-span-3">
+                  <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
+                    Promo Code *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newPromo.code}
+                    onChange={(e) => setNewPromo({ ...newPromo, code: e.target.value.toUpperCase() })}
+                    placeholder="e.g. TIKTOK20"
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-1.5 text-xs text-cream font-mono uppercase focus:outline-none focus:border-gold"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
+                    Discount % *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={90}
+                    required
+                    value={newPromo.percent}
+                    onChange={(e) => setNewPromo({ ...newPromo, percent: Number(e.target.value) })}
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-1.5 text-xs text-cream font-mono focus:outline-none focus:border-gold"
+                  />
+                </div>
+                <div className="sm:col-span-5">
+                  <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
+                    Campaign Note
+                  </label>
+                  <input
+                    type="text"
+                    value={newPromo.description}
+                    onChange={(e) => setNewPromo({ ...newPromo, description: e.target.value })}
+                    placeholder="Optional campaign label"
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-1.5 text-xs text-cream focus:outline-none focus:border-gold"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <button
+                    type="submit"
+                    className="w-full py-1.5 bg-gold text-forest-dark text-xs uppercase font-bold tracking-wider hover:bg-gold-light transition-all"
+                  >
+                    + Add Code
+                  </button>
+                </div>
+              </form>
+
+              <div className="flex flex-wrap gap-3 pt-2">
+                {promoCodes.map((pr) => (
+                  <div
+                    key={pr.id}
+                    className={`p-3 border flex items-center gap-3 ${
+                      pr.active
+                        ? 'bg-forest-dark/70 border-gold/40 text-cream'
+                        : 'bg-forest-dark/25 border-forest-light/20 text-cream/45'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-bold text-xs text-gold">{pr.code}</span>
+                        <span className="text-[11px] font-mono text-emerald-400">{pr.percent}% OFF</span>
+                      </div>
+                      <span className="block text-[10px] text-cream/60">{pr.description}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => togglePromoCode(pr.id)}
+                      className={`px-2 py-0.5 text-[9px] uppercase font-bold border ${
+                        pr.active ? 'border-emerald-500/40 text-emerald-300' : 'border-cream/20 text-cream/50'
+                      }`}
+                    >
+                      {pr.active ? 'Active' : 'Paused'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deletePromoCode(pr.id)}
+                      className="text-cream/40 hover:text-red-400"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* TAB 3B: CUSTOMER CRM & VIP DIRECTORY                                      */}
+        {/* ========================================================================= */}
+        {activeTab === 'customers' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-serif text-cream">Customer Directory & Repeat Buyers</h2>
+                <p className="text-xs text-cream/60">
+                  Automatically grouped from orders so you can spot VIP customers and message them on WhatsApp.
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-cream/50" />
+                  <input
+                    type="text"
+                    placeholder="Search customer or phone..."
+                    value={customerSearch}
+                    onChange={(e) => setCustomerSearch(e.target.value)}
+                    className="bg-forest border border-forest-light/40 pl-8 pr-3 py-1.5 text-xs text-cream placeholder-cream/40 focus:outline-none focus:border-gold w-56"
+                  />
+                </div>
+                <button
+                  onClick={() => {
+                    downloadCsv('qalos-customers.csv', [
+                      ['Name', 'Phone', 'Email', 'City', 'Address', 'Orders', 'Total Spent ETB'],
+                      ...customerDirectory.map((c) => [
+                        c.name,
+                        c.phone,
+                        c.email,
+                        c.city,
+                        c.address,
+                        String(c.orderCount),
+                        String(c.totalSpentETB),
+                      ]),
+                    ]);
+                    showNotification('Exported customer directory CSV.');
+                  }}
+                  className="px-3 py-1.5 border border-forest-light/40 text-xs text-cream/80 hover:text-gold flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export CSV</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-forest border border-forest-light/30 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-forest-light/30 text-cream/60 uppercase tracking-wider text-[10px]">
+                    <th className="p-4">Customer Name</th>
+                    <th className="p-4">Phone / WhatsApp</th>
+                    <th className="p-4">Location</th>
+                    <th className="p-4">Orders Placed</th>
+                    <th className="p-4">Lifetime Spend</th>
+                    <th className="p-4">Last Order</th>
+                    <th className="p-4 text-right">Contact</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-forest-light/20">
+                  {customerDirectory.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="p-8 text-center text-cream/50">
+                        No customers recorded yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    customerDirectory.map((cust) => (
+                      <tr key={cust.key} className="hover:bg-forest-light/10 transition-colors">
+                        <td className="p-4">
+                          <div className="font-serif text-sm text-cream font-medium flex items-center gap-2">
+                            <span>{cust.name}</span>
+                            {cust.orderCount > 1 && (
+                              <span className="px-1.5 py-0.5 bg-gold/20 text-gold text-[9px] uppercase font-bold">
+                                Repeat VIP
+                              </span>
+                            )}
+                          </div>
+                          {cust.email && <div className="text-[10px] text-cream/50">{cust.email}</div>}
+                        </td>
+                        <td className="p-4 font-mono text-gold">{cust.phone}</td>
+                        <td className="p-4">
+                          <div className="text-cream/90">{cust.city}</div>
+                          <div className="text-[10px] text-cream/50 truncate max-w-[180px]">{cust.address}</div>
+                        </td>
+                        <td className="p-4 font-mono font-bold text-cream">{cust.orderCount} orders</td>
+                        <td className="p-4 font-mono font-bold text-gold">{formatPrice(cust.totalSpentETB)}</td>
+                        <td className="p-4 text-cream/60 text-[11px]">
+                          {new Date(cust.lastOrderDate).toLocaleDateString()}
+                        </td>
+                        <td className="p-4 text-right">
+                          <a
+                            href={`https://wa.me/${cust.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
+                              `Hello ${cust.name}, thank you for choosing ${siteSettings.brandName}!`
+                            )}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-800/40 text-emerald-300 hover:bg-emerald-700/60 text-[11px] rounded"
+                          >
+                            <MessageCircle className="w-3 h-3" />
+                            <span>WhatsApp</span>
+                          </a>
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -2131,10 +2588,64 @@ export const AdminView: React.FC = () => {
               </div>
             </div>
 
-            {/* Verified Contact Information */}
+            {/* Cross-Device Cloud Database Sync (Supabase REST) */}
+            <div className="p-6 bg-forest border border-emerald-500/30 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-forest-light/20 pb-3">
+                <div>
+                  <h3 className="text-sm uppercase tracking-wider text-emerald-300 font-semibold flex items-center gap-2">
+                    <Cloud className="w-4 h-4" />
+                    <span>Multi-Device Cloud Order Sync (Free Supabase Integration)</span>
+                  </h3>
+                  <p className="text-xs text-cream/70 mt-1">
+                    Without a database, orders placed on a customer&apos;s phone stay on their phone. Connect free Supabase (or add <code className="text-gold">VITE_SUPABASE_URL</code> + <code className="text-gold">VITE_SUPABASE_ANON_KEY</code> in Vercel Environment Variables) to see every customer&apos;s order live here.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const sql = `create table if not exists qalos_orders (\n  id text primary key,\n  data jsonb not null,\n  created_at timestamptz default now()\n);\nalter table qalos_orders enable row level security;\ncreate policy "Allow public insert/read" on qalos_orders for all using (true) with check (true);`;
+                    navigator.clipboard?.writeText(sql);
+                    showNotification('Copied Supabase SQL table script to clipboard!');
+                  }}
+                  className="px-3 py-1.5 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/40 text-[11px] uppercase font-bold whitespace-nowrap flex items-center gap-1.5"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy SQL Setup</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                    Supabase Project URL
+                  </label>
+                  <input
+                    type="url"
+                    value={draftSettings.supabaseUrl || ''}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, supabaseUrl: e.target.value })}
+                    placeholder="https://xxxxx.supabase.co"
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                    Supabase Anon Public Key
+                  </label>
+                  <input
+                    type="text"
+                    value={draftSettings.supabaseAnonKey || ''}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, supabaseAnonKey: e.target.value })}
+                    placeholder="eyJhbGciOi..."
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Verified Contact & Delivery Configuration */}
             <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
               <h3 className="text-sm uppercase tracking-wider text-gold font-medium border-b border-forest-light/20 pb-2">
-                Store Contact & Delivery Configuration
+                Store Contact & Shipping Zone Fees
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
@@ -2169,7 +2680,7 @@ export const AdminView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">Business Address</label>
                   <input
@@ -2188,15 +2699,57 @@ export const AdminView: React.FC = () => {
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
                 <div>
                   <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
-                    Free Addis Shipping Threshold (ETB)
+                    Free Addis Shipping Over (ETB)
                   </label>
                   <input
                     type="number"
                     value={draftSettings.freeShippingThresholdETB}
                     onChange={(e) =>
                       setDraftSettings({ ...draftSettings, freeShippingThresholdETB: Number(e.target.value) })
+                    }
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                    Addis Courier Fee (ETB)
+                  </label>
+                  <input
+                    type="number"
+                    value={draftSettings.addisDeliveryFeeETB ?? 150}
+                    onChange={(e) =>
+                      setDraftSettings({ ...draftSettings, addisDeliveryFeeETB: Number(e.target.value) })
+                    }
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                    Regional Ethiopia Fee (ETB)
+                  </label>
+                  <input
+                    type="number"
+                    value={draftSettings.regionalDeliveryFeeETB ?? 250}
+                    onChange={(e) =>
+                      setDraftSettings({ ...draftSettings, regionalDeliveryFeeETB: Number(e.target.value) })
+                    }
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                    International DHL Fee (ETB)
+                  </label>
+                  <input
+                    type="number"
+                    value={draftSettings.internationalDeliveryFeeETB ?? 3200}
+                    onChange={(e) =>
+                      setDraftSettings({ ...draftSettings, internationalDeliveryFeeETB: Number(e.target.value) })
                     }
                     className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
                   />
@@ -2953,6 +3506,207 @@ export const AdminView: React.FC = () => {
                   <span>Print Slip</span>
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Log Phone / Instagram DM / Walk-In Order Modal */}
+        {showManualOrderModal && (
+          <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 overflow-y-auto">
+            <div className="bg-forest border border-gold/40 w-full max-w-xl my-8 p-6 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-forest-light/30 pb-3">
+                <div>
+                  <h3 className="text-lg font-serif text-cream">Log Phone, Instagram DM or Walk-In Order</h3>
+                  <p className="text-[11px] text-cream/60">
+                    Deducts stock automatically and creates a printable packing slip & courier dispatch text.
+                  </p>
+                </div>
+                <button onClick={() => setShowManualOrderModal(false)} className="p-1 text-cream/60 hover:text-white">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSubmitManualOrder} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                      Customer Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={manualOrderForm.customerName}
+                      onChange={(e) => setManualOrderForm({ ...manualOrderForm, customerName: e.target.value })}
+                      placeholder="e.g. Meron Bekele"
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                      Phone Number *
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      value={manualOrderForm.customerPhone}
+                      onChange={(e) => setManualOrderForm({ ...manualOrderForm, customerPhone: e.target.value })}
+                      placeholder="+251 9..."
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                      City *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={manualOrderForm.city}
+                      onChange={(e) => setManualOrderForm({ ...manualOrderForm, city: e.target.value })}
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                      Street / Sub-City / Landmark *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={manualOrderForm.subcityOrAddress}
+                      onChange={(e) => setManualOrderForm({ ...manualOrderForm, subcityOrAddress: e.target.value })}
+                      placeholder="e.g. Bole, Edna Mall area"
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                    />
+                  </div>
+                </div>
+
+                {/* Product & Quantity Selection */}
+                <div className="p-3.5 bg-forest-dark/60 border border-forest-light/30 grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-6">
+                    <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">Product</label>
+                    <select
+                      value={manualOrderForm.productId}
+                      onChange={(e) =>
+                        setManualOrderForm({ ...manualOrderForm, productId: e.target.value, sizeIndex: 0 })
+                      }
+                      className="w-full bg-forest border border-forest-light/40 px-2.5 py-2 text-xs text-cream"
+                    >
+                      {products.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-4">
+                    <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">Size Variant</label>
+                    <select
+                      value={manualOrderForm.sizeIndex}
+                      onChange={(e) => setManualOrderForm({ ...manualOrderForm, sizeIndex: Number(e.target.value) })}
+                      className="w-full bg-forest border border-forest-light/40 px-2.5 py-2 text-xs text-cream"
+                    >
+                      {(products.find((p) => p.id === manualOrderForm.productId)?.sizes || products[0]?.sizes || []).map(
+                        (s, idx) => (
+                          <option key={s.name} value={idx}>
+                            {s.volume || s.name} ({s.priceETB} ETB)
+                          </option>
+                        )
+                      )}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">Qty</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={manualOrderForm.quantity}
+                      onChange={(e) => setManualOrderForm({ ...manualOrderForm, quantity: Math.max(1, Number(e.target.value)) })}
+                      className="w-full bg-forest border border-forest-light/40 px-2.5 py-2 text-xs text-cream font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                      Payment Method
+                    </label>
+                    <select
+                      value={manualOrderForm.paymentMethod}
+                      onChange={(e) =>
+                        setManualOrderForm({
+                          ...manualOrderForm,
+                          paymentMethod: e.target.value as Order['paymentMethod'],
+                        })
+                      }
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream"
+                    >
+                      <option value="telebirr">Telebirr</option>
+                      <option value="cbe-birr">CBE Birr</option>
+                      <option value="cash-on-delivery">Cash on Delivery</option>
+                      <option value="whatsapp">WhatsApp Order</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                      Delivery Fee (ETB)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={manualOrderForm.deliveryFeeETB}
+                      onChange={(e) => setManualOrderForm({ ...manualOrderForm, deliveryFeeETB: Number(e.target.value) })}
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                      Payment Reference
+                    </label>
+                    <input
+                      type="text"
+                      value={manualOrderForm.paymentReference}
+                      onChange={(e) => setManualOrderForm({ ...manualOrderForm, paymentReference: e.target.value })}
+                      placeholder="Optional Ref #"
+                      className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-cream/70 mb-1">
+                    Order Notes (Source / Rider Instructions)
+                  </label>
+                  <input
+                    type="text"
+                    value={manualOrderForm.notes}
+                    onChange={(e) => setManualOrderForm({ ...manualOrderForm, notes: e.target.value })}
+                    placeholder="e.g. Ordered via Instagram DM"
+                    className="w-full bg-forest-dark border border-forest-light/40 px-3 py-2 text-xs text-cream"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-3 pt-3 border-t border-forest-light/30">
+                  <button
+                    type="button"
+                    onClick={() => setShowManualOrderModal(false)}
+                    className="px-4 py-2 border border-forest-light/40 text-cream/70 hover:text-white text-xs uppercase"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-6 py-2 bg-gold text-forest-dark text-xs uppercase font-bold hover:bg-gold-light flex items-center gap-1.5"
+                  >
+                    <CheckSquare className="w-4 h-4" />
+                    <span>Save Manual Order</span>
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         )}
