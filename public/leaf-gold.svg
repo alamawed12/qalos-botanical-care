@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 120" fill="none">
+  <!-- Minimalist continuous line leaf emblem with stem hook -->
+  <path d="M 50 15 C 32 35 22 62 38 88 C 45 99 55 102 62 95 C 72 85 78 60 62 35 C 57 25 53 19 50 15 Z" 
+        stroke="#B49A61" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Central botanical vein diving down into subtle curl -->
+  <path d="M 50 20 L 50 95 C 50 102 44 106 38 104" 
+        stroke="#B49A61" stroke-width="3.5" stroke-linecap="round"/>
+</svg>

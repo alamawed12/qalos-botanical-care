@@ -1,0 +1,94 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --forest: #193522;
+    --dark-green: #102719;
+    --cream: #F6F0DF;
+    --gold: #B49A61;
+    --sage: #DCE9B8;
+  }
+
+  body {
+    background-color: #102719;
+    color: #193522;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, .font-serif-luxury {
+    font-family: 'Cormorant Garamond', 'Playfair Display', Georgia, serif;
+  }
+
+  .font-amharic {
+    font-family: 'Noto Serif Ethiopic', 'Noto Sans Ethiopic', serif;
+  }
+}
+
+/* Custom luxury scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #102719;
+}
+::-webkit-scrollbar-thumb {
+  background: #23472f;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #B49A61;
+}
+
+/* Luxury button styling with subtle gold border and smooth transitions */
+.btn-gold {
+  background-color: #B49A61;
+  color: #102719;
+  font-weight: 500;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.btn-gold:hover {
+  background-color: #c8b27f;
+  box-shadow: 0 4px 20px rgba(180, 154, 97, 0.35);
+  transform: translateY(-1px);
+}
+
+.btn-forest {
+  background-color: #193522;
+  color: #F6F0DF;
+  font-weight: 500;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.btn-forest:hover {
+  background-color: #102719;
+  box-shadow: 0 4px 20px rgba(16, 39, 25, 0.3);
+  transform: translateY(-1px);
+}
+
+.btn-outline-gold {
+  border: 1px solid #B49A61;
+  color: #B49A61;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  transition: all 0.3s ease;
+}
+.btn-outline-gold:hover {
+  background-color: #B49A61;
+  color: #102719;
+}
+
+/* Subtle animated gold shimmer */
+@keyframes subtle-shimmer {
+  0% { opacity: 0.85; }
+  50% { opacity: 1; }
+  100% { opacity: 0.85; }
+}
+.animate-shimmer {
+  animation: subtle-shimmer 3s infinite ease-in-out;
+}
