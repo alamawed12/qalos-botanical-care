@@ -55,6 +55,7 @@ export interface Order {
   deliveryMethod: 'addis-express' | 'regional-ethiopia' | 'dhl-international';
   deliveryFeeETB: number;
   paymentMethod: 'telebirr' | 'cbe-birr' | 'chapa' | 'cash-on-delivery' | 'whatsapp';
+  bankName?: string;
   paymentReference?: string;
   items: {
     productId: string;
@@ -210,10 +211,21 @@ export interface SiteSettings {
   telebirrPhone: string;
   cbeAccountName: string;
   cbeAccountNumber: string;
+  bankAccounts?: BankAccountOption[];
   adminPasscode: string;
   telegramBotToken?: string;
   telegramChatId?: string;
   orderWebhookUrl?: string;
   supabaseUrl?: string;
   supabaseAnonKey?: string;
+}
+
+export interface BankAccountOption {
+  id: string;
+  bankName: string;
+  shortName: string;
+  ussdCode: string;
+  accountNumber: string;
+  accountName: string;
+  active: boolean;
 }

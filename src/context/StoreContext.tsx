@@ -107,6 +107,7 @@ interface StoreContextType {
     deliveryMethod: 'addis-express' | 'regional-ethiopia' | 'dhl-international';
     deliveryFeeETB: number;
     paymentMethod: 'telebirr' | 'cbe-birr' | 'chapa' | 'cash-on-delivery' | 'whatsapp';
+    bankName?: string;
     paymentReference?: string;
     notes?: string;
   }) => Order;
@@ -240,7 +241,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(() => {
     try {
       const saved = localStorage.getItem(LS_SITE_SETTINGS);
-      return saved ? { ...INITIAL_SITE_SETTINGS, ...JSON.parse(saved) } : INITIAL_SITE_SETTINGS;
+      if (!saved) return INITIAL_SITE_SETTINGS;
+      const parsed = JSON.parse(saved);
+      return {
+        ...INITIAL_SITE_SETTINGS,
+        ...parsed,
+        bankAccounts: parsed.bankAccounts || INITIAL_SITE_SETTINGS.bankAccounts,
+      };
     } catch {
       return INITIAL_SITE_SETTINGS;
     }
@@ -617,6 +624,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     deliveryMethod: 'addis-express' | 'regional-ethiopia' | 'dhl-international';
     deliveryFeeETB: number;
     paymentMethod: 'telebirr' | 'cbe-birr' | 'chapa' | 'cash-on-delivery' | 'whatsapp';
+    bankName?: string;
     paymentReference?: string;
     notes?: string;
   }): Order => {
@@ -644,6 +652,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       deliveryMethod: orderPayload.deliveryMethod,
       deliveryFeeETB: orderPayload.deliveryFeeETB,
       paymentMethod: orderPayload.paymentMethod,
+      bankName: orderPayload.bankName,
       paymentReference: orderPayload.paymentReference,
       items: orderItems,
       subtotalETB: finalSubtotal,
@@ -793,8 +802,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       .map((i) => `• ${i.productName} (${i.sizeName}) × ${i.quantity}`)
       .join('\n');
     const summaryText = `🌿 NEW QALOS ORDER #${order.id}\n👤 ${order.customerName} (${order.customerPhone})\n📍 ${order.city}, ${order.subcityOrAddress}\n💳 ${order.paymentMethod.toUpperCase()}${
-      order.paymentReference ? ` (Ref: ${order.paymentReference})` : ''
-    }\n📦 Items:\n${itemLines}\n💰 Total: ${order.totalETB.toLocaleString()} ETB`;
+      order.bankName ? ` - ${order.bankName}` : ''
+    }${order.paymentReference ? ` (Ref: ${order.paymentReference})` : ''}\n📦 Items:\n${itemLines}\n💰 Total: ${order.totalETB.toLocaleString()} ETB`;
 
     if (settings.telegramBotToken?.trim() && settings.telegramChatId?.trim()) {
       fetch(`https://api.telegram.org/bot${settings.telegramBotToken.trim()}/sendMessage`, {

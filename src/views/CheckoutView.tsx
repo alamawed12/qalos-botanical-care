@@ -1,17 +1,17 @@
 import React, { useState } from 'react';
 import { useStore } from '../context/StoreContext';
 import {
-  ShieldCheck,
   ArrowLeft,
   CheckCircle2,
   Lock,
   MessageCircle,
-  Truck,
   CreditCard,
-  QrCode,
-  Building,
-  DollarSign,
-  AlertCircle,
+  Copy,
+  Check,
+  Smartphone,
+  Landmark,
+  Banknote,
+  ShieldCheck,
 } from 'lucide-react';
 
 export const CheckoutView: React.FC = () => {
@@ -28,6 +28,8 @@ export const CheckoutView: React.FC = () => {
     showNotification,
   } = useStore();
 
+  const activeBanks = (siteSettings.bankAccounts || []).filter((b) => b.active);
+
   const [form, setForm] = useState({
     customerName: '',
     customerEmail: '',
@@ -36,11 +38,32 @@ export const CheckoutView: React.FC = () => {
     subcityOrAddress: '',
     deliveryMethod: 'addis-express' as 'addis-express' | 'regional-ethiopia' | 'dhl-international',
     paymentMethod: 'telebirr' as 'telebirr' | 'cbe-birr' | 'chapa' | 'cash-on-delivery' | 'whatsapp',
+    selectedBankId: activeBanks[0]?.id || 'bank-cbe',
     paymentReference: '',
     notes: '',
   });
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const selectedBank =
+    activeBanks.find((b) => b.id === form.selectedBankId) ||
+    activeBanks[0] || {
+      id: 'bank-cbe',
+      bankName: 'Commercial Bank of Ethiopia (CBE)',
+      shortName: 'CBE',
+      ussdCode: '*889#',
+      accountNumber: siteSettings.cbeAccountNumber,
+      accountName: siteSettings.cbeAccountName,
+      active: true,
+    };
+
+  const handleCopy = (key: string, value: string, label: string) => {
+    navigator.clipboard?.writeText(value);
+    setCopiedKey(key);
+    showNotification(`${label} copied: ${value}`);
+    setTimeout(() => setCopiedKey(null), 2200);
+  };
 
   // Delivery fee calculation driven dynamically by Admin settings
   const freeShippingLimit = siteSettings.freeShippingThresholdETB || 3000;
@@ -93,6 +116,7 @@ export const CheckoutView: React.FC = () => {
       deliveryMethod: form.deliveryMethod,
       deliveryFeeETB: deliveryFee,
       paymentMethod: form.paymentMethod,
+      bankName: form.paymentMethod === 'cbe-birr' ? selectedBank.bankName : undefined,
       paymentReference: form.paymentReference || undefined,
       notes: form.notes || undefined,
     });
@@ -285,45 +309,64 @@ export const CheckoutView: React.FC = () => {
             </div>
 
             {/* Step 3: Ethiopian Payment Integration Selection */}
-            <div className="p-6 bg-forest-surface/60 border border-forest-light/30 space-y-4">
-              <h3 className="text-sm font-semibold uppercase tracking-[0.2em] text-gold flex items-center gap-2">
-                <span>03. Payment Method</span>
-              </h3>
+            <div className="p-6 bg-forest-surface/60 border border-forest-light/30 space-y-5">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <h3 className="text-sm font-semibold uppercase tracking-[0.2em] text-gold flex items-center gap-2">
+                  <Landmark className="w-4 h-4" />
+                  <span>03. Select Payment Method</span>
+                </h3>
+                <span className="text-[10px] text-sage/80 uppercase tracking-wider">
+                  Ethiopian Mobile &amp; Bank Ready
+                </span>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {/* Telebirr */}
                 <button
                   type="button"
                   onClick={() => setForm({ ...form, paymentMethod: 'telebirr' })}
-                  className={`p-3 text-left border transition-all ${
+                  className={`p-4 text-left border transition-all relative ${
                     form.paymentMethod === 'telebirr'
-                      ? 'border-gold bg-gold/15 text-gold'
+                      ? 'border-gold bg-gold/15 text-cream shadow-lg'
                       : 'border-forest-light/40 bg-forest-dark text-cream/70 hover:border-gold/50'
                   }`}
                 >
-                  <span className="block text-xs font-bold uppercase tracking-wider">
-                    Telebirr
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-gold">
+                      <Smartphone className="w-4 h-4" />
+                      <span>Telebirr</span>
+                    </span>
+                    <span className="text-[9px] px-1.5 py-0.5 bg-emerald-900/70 text-emerald-300 border border-emerald-500/40 font-semibold uppercase">
+                      Most Popular
+                    </span>
+                  </div>
+                  <span className="block text-[11px] text-cream/85 mt-1 font-amharic">
+                    በቴሌብር በፍጥነት ይክፈሉ
                   </span>
-                  <span className="block text-[10px] text-cream/70 mt-0.5 font-amharic">
-                    በቴሌብር ይክፈሉ
+                  <span className="block text-[10px] text-gold/90 font-mono mt-1">
+                    {siteSettings.telebirrPhone}
                   </span>
                 </button>
 
-                {/* CBE Birr */}
+                {/* Ethiopian Bank Transfer (All Banks) */}
                 <button
                   type="button"
                   onClick={() => setForm({ ...form, paymentMethod: 'cbe-birr' })}
-                  className={`p-3 text-left border transition-all ${
+                  className={`p-4 text-left border transition-all ${
                     form.paymentMethod === 'cbe-birr'
-                      ? 'border-gold bg-gold/15 text-gold'
+                      ? 'border-gold bg-gold/15 text-cream shadow-lg'
                       : 'border-forest-light/40 bg-forest-dark text-cream/70 hover:border-gold/50'
                   }`}
                 >
-                  <span className="block text-xs font-bold uppercase tracking-wider">
-                    CBE Birr / Bank Transfer
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-gold">
+                    <Landmark className="w-4 h-4" />
+                    <span>Ethiopian Bank Transfer</span>
                   </span>
-                  <span className="block text-[10px] text-cream/70 mt-0.5 font-amharic">
-                    የኢትዮጵያ ንግድ ባንክ
+                  <span className="block text-[11px] text-cream/85 mt-1 font-amharic">
+                    ሲቢኢ · አዋሽ · አቢሲኒያ · ዳሽን
+                  </span>
+                  <span className="block text-[10px] text-cream/55 mt-1">
+                    {activeBanks.length} banks available
                   </span>
                 </button>
 
@@ -331,139 +374,334 @@ export const CheckoutView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setForm({ ...form, paymentMethod: 'cash-on-delivery' })}
-                  className={`p-3 text-left border transition-all ${
+                  className={`p-4 text-left border transition-all ${
                     form.paymentMethod === 'cash-on-delivery'
-                      ? 'border-gold bg-gold/15 text-gold'
+                      ? 'border-gold bg-gold/15 text-cream shadow-lg'
                       : 'border-forest-light/40 bg-forest-dark text-cream/70 hover:border-gold/50'
                   }`}
                 >
-                  <span className="block text-xs font-bold uppercase tracking-wider">
-                    Cash / Mobile on Delivery
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-gold">
+                    <Banknote className="w-4 h-4" />
+                    <span>Cash / Mobile on Delivery</span>
                   </span>
-                  <span className="block text-[10px] text-cream/70 mt-0.5">
-                    Addis Ababa Doorstep Payment
+                  <span className="block text-[11px] text-cream/85 mt-1 font-amharic">
+                    ምርቱ ሲደርስዎ ይክፈሉ
+                  </span>
+                  <span className="block text-[10px] text-cream/55 mt-1">
+                    Addis Ababa Doorstep Courier
                   </span>
                 </button>
 
-                {/* Chapa / Card */}
+                {/* Chapa / Online Card */}
                 <button
                   type="button"
                   onClick={() => setForm({ ...form, paymentMethod: 'chapa' })}
-                  className={`p-3 text-left border transition-all ${
+                  className={`p-4 text-left border transition-all ${
                     form.paymentMethod === 'chapa'
-                      ? 'border-gold bg-gold/15 text-gold'
+                      ? 'border-gold bg-gold/15 text-cream shadow-lg'
                       : 'border-forest-light/40 bg-forest-dark text-cream/70 hover:border-gold/50'
                   }`}
                 >
-                  <span className="block text-xs font-bold uppercase tracking-wider">
-                    Chapa / Online Card
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-gold">
+                    <CreditCard className="w-4 h-4" />
+                    <span>Chapa / Online Card</span>
                   </span>
-                  <span className="block text-[10px] text-cream/70 mt-0.5">
-                    Digital Payment Gateway
+                  <span className="block text-[11px] text-cream/85 mt-1">
+                    Visa · Mastercard · Diaspora
+                  </span>
+                  <span className="block text-[10px] text-cream/55 mt-1">
+                    Configured upon merchant link
                   </span>
                 </button>
               </div>
 
-              {/* Dynamic Payment Instruction Box */}
+              {/* Dynamic Banking Card: TELEBIRR */}
               {form.paymentMethod === 'telebirr' && (
-                <div className="p-4 bg-forest-dark border border-gold/40 text-xs space-y-2">
-                  <div className="flex items-center justify-between flex-wrap gap-2">
-                    <span className="font-bold text-gold uppercase tracking-wider text-[11px]">
-                      Telebirr Payment Instructions:
-                    </span>
-                    <span className="text-[10px] bg-gold/20 text-gold px-2 py-0.5 font-mono">
-                      Account: {siteSettings.telebirrPhone}
+                <div className="p-5 bg-[#0b1c12] border border-gold/50 text-xs space-y-4 shadow-xl animate-fadeIn">
+                  <div className="flex items-center justify-between flex-wrap gap-2 border-b border-forest-light/20 pb-3">
+                    <div className="flex items-center gap-2">
+                      <span className="px-2.5 py-1 bg-emerald-800/60 border border-emerald-500/40 text-emerald-300 font-bold uppercase text-[10px] tracking-wider">
+                        Telebirr Transfer
+                      </span>
+                      <span className="text-[11px] text-cream/65 font-mono">Dial *127# or SuperApp</span>
+                    </div>
+                    <span className="text-[10px] text-gold uppercase tracking-wider font-semibold">
+                      Instant Mobile Pay
                     </span>
                   </div>
-                  <p className="text-cream/80 leading-relaxed font-light">
-                    Send total amount of <strong className="text-gold">{formatPrice(grandTotalETB)}</strong> via Telebirr to: <strong>{siteSettings.telebirrPhone}</strong> (Merchant: {siteSettings.telebirrMerchantName}).
-                  </p>
+
+                  {/* Banking Number & Copy Card */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-forest border border-forest-light/30 p-4">
+                    <div>
+                      <span className="block text-[10px] uppercase tracking-wider text-cream/55">
+                        Telebirr Number to Pay
+                      </span>
+                      <div className="flex items-center justify-between gap-2 mt-1">
+                        <span className="text-base sm:text-lg font-mono font-bold text-gold tracking-wide">
+                          {siteSettings.telebirrPhone}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy('telebirr', siteSettings.telebirrPhone, 'Telebirr number')}
+                          className="px-2.5 py-1 bg-gold/20 hover:bg-gold text-gold hover:text-forest-dark border border-gold/40 text-[10px] uppercase font-bold flex items-center gap-1 transition-all shrink-0"
+                        >
+                          {copiedKey === 'telebirr' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedKey === 'telebirr' ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                      <span className="block text-[11px] text-cream/80 mt-1">
+                        Account Name: <strong>{siteSettings.telebirrMerchantName}</strong>
+                      </span>
+                    </div>
+
+                    <div className="sm:border-l sm:border-forest-light/20 sm:pl-4">
+                      <span className="block text-[10px] uppercase tracking-wider text-cream/55">
+                        Exact Amount to Transfer
+                      </span>
+                      <div className="flex items-center justify-between gap-2 mt-1">
+                        <span className="text-base sm:text-lg font-serif font-bold text-cream">
+                          {formatPrice(grandTotalETB)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy('amount', String(grandTotalETB), 'Total amount')}
+                          className="px-2.5 py-1 bg-forest-dark hover:bg-gold text-cream/85 hover:text-forest-dark border border-forest-light/40 text-[10px] uppercase font-bold flex items-center gap-1 transition-all shrink-0"
+                        >
+                          {copiedKey === 'amount' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedKey === 'amount' ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                      <span className="block text-[10px] text-sage/75 mt-1">
+                        Or send screenshot after placing order below
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Quick Steps */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-cream/75">
+                    <div className="p-2 bg-forest-dark/60 border border-forest-light/20">
+                      <strong className="text-gold block">1. Copy Number</strong>
+                      Open Telebirr App or dial *127# &amp; choose Transfer.
+                    </div>
+                    <div className="p-2 bg-forest-dark/60 border border-forest-light/20">
+                      <strong className="text-gold block">2. Send {formatPrice(grandTotalETB)}</strong>
+                      Verify name shows <span className="text-cream">{siteSettings.telebirrMerchantName}</span>.
+                    </div>
+                    <div className="p-2 bg-forest-dark/60 border border-forest-light/20">
+                      <strong className="text-gold block">3. Enter Ref / Place Order</strong>
+                      Paste SMS Ref ID below or confirm via WhatsApp next.
+                    </div>
+                  </div>
+
                   <div>
-                    <label className="block text-[10px] uppercase tracking-wider text-cream/60 mt-2 mb-1">
-                      Enter Telebirr Transaction ID / Ref # (Optional if paying now):
+                    <label className="block text-[10px] uppercase tracking-wider text-cream/75 mb-1">
+                      Telebirr SMS Reference / Transaction ID (Optional — can also send on next screen):
                     </label>
                     <input
                       type="text"
                       value={form.paymentReference}
                       onChange={(e) => setForm({ ...form, paymentReference: e.target.value })}
-                      placeholder="e.g. TLB-984321..."
-                      className="w-full bg-forest-surface border border-forest-light/40 px-3 py-1.5 text-xs text-cream focus:outline-none focus:border-gold"
+                      placeholder="e.g. BHG7392K or TLB-..."
+                      className="w-full bg-forest-surface border border-forest-light/40 px-3 py-2 text-xs text-cream font-mono focus:outline-none focus:border-gold"
                     />
                   </div>
                 </div>
               )}
 
+              {/* Dynamic Banking Card: ALL ETHIOPIAN BANKS */}
               {form.paymentMethod === 'cbe-birr' && (
-                <div className="p-4 bg-forest-dark border border-gold/40 text-xs space-y-2">
-                  <span className="font-bold text-gold uppercase tracking-wider text-[11px] block">
-                    Commercial Bank of Ethiopia (CBE) Direct Transfer:
-                  </span>
-                  <p className="text-cream/80 font-light">
-                    Bank: <strong>Commercial Bank of Ethiopia (CBE)</strong><br />
-                    Account Name: <strong>{siteSettings.cbeAccountName}</strong><br />
-                    Account Number: <strong>{siteSettings.cbeAccountNumber}</strong><br />
-                    Amount: <strong className="text-gold">{formatPrice(grandTotalETB)}</strong>
-                  </p>
+                <div className="p-5 bg-[#0b1c12] border border-gold/50 text-xs space-y-4 shadow-xl animate-fadeIn">
+                  <div className="flex items-center justify-between flex-wrap gap-2 border-b border-forest-light/20 pb-2">
+                    <span className="font-bold text-gold uppercase tracking-wider text-[11px]">
+                      Choose Your Ethiopian Bank:
+                    </span>
+                    <span className="text-[10px] text-cream/60">Tap any bank to view details</span>
+                  </div>
+
+                  {/* Clickable Bank Grid */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {activeBanks.map((bank) => {
+                      const isSel = selectedBank.id === bank.id;
+                      return (
+                        <button
+                          key={bank.id}
+                          type="button"
+                          onClick={() => setForm({ ...form, selectedBankId: bank.id })}
+                          className={`p-2.5 text-center border transition-all ${
+                            isSel
+                              ? 'border-gold bg-gold text-forest-dark font-bold shadow-md'
+                              : 'border-forest-light/40 bg-forest text-cream/80 hover:border-gold/60'
+                          }`}
+                        >
+                          <span className="block text-xs font-bold">{bank.shortName}</span>
+                          <span className={`block text-[9px] font-mono ${isSel ? 'text-forest-dark/80' : 'text-gold/75'}`}>
+                            {bank.ussdCode}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Selected Bank Account Details */}
+                  <div className="p-4 bg-forest border border-forest-light/30 space-y-3">
+                    <div className="flex items-center justify-between border-b border-forest-light/20 pb-2">
+                      <span className="font-serif text-sm text-cream font-medium">{selectedBank.bankName}</span>
+                      <span className="text-[10px] font-mono text-gold">Mobile Banking: {selectedBank.ussdCode}</span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <span className="block text-[10px] uppercase tracking-wider text-cream/55">
+                          Account Number
+                        </span>
+                        <div className="flex items-center justify-between gap-2 mt-1">
+                          <span className="font-mono font-bold text-sm text-gold break-all">
+                            {selectedBank.accountNumber || 'Provided upon confirmation'}
+                          </span>
+                          {selectedBank.accountNumber &&
+                            !selectedBank.accountNumber.toLowerCase().includes('provided') && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleCopy(
+                                    'bankAcc',
+                                    selectedBank.accountNumber,
+                                    `${selectedBank.shortName} account number`
+                                  )
+                                }
+                                className="px-2.5 py-1 bg-gold/20 hover:bg-gold text-gold hover:text-forest-dark border border-gold/40 text-[10px] uppercase font-bold flex items-center gap-1 transition-all shrink-0"
+                              >
+                                {copiedKey === 'bankAcc' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                <span>{copiedKey === 'bankAcc' ? 'Copied' : 'Copy'}</span>
+                              </button>
+                            )}
+                        </div>
+                        <span className="block text-[11px] text-cream/80 mt-1">
+                          Account Holder: <strong>{selectedBank.accountName}</strong>
+                        </span>
+                      </div>
+
+                      <div className="sm:border-l sm:border-forest-light/20 sm:pl-4">
+                        <span className="block text-[10px] uppercase tracking-wider text-cream/55">
+                          Exact Amount to Send
+                        </span>
+                        <div className="flex items-center justify-between gap-2 mt-1">
+                          <span className="text-base font-serif font-bold text-cream">
+                            {formatPrice(grandTotalETB)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy('bankAmount', String(grandTotalETB), 'Total amount')}
+                            className="px-2.5 py-1 bg-forest-dark hover:bg-gold text-cream/85 hover:text-forest-dark border border-forest-light/40 text-[10px] uppercase font-bold flex items-center gap-1 transition-all shrink-0"
+                          >
+                            {copiedKey === 'bankAmount' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedKey === 'bankAmount' ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
                   <div>
-                    <label className="block text-[10px] uppercase tracking-wider text-cream/60 mt-2 mb-1">
-                      Enter CBE Transfer Reference / FT Number:
+                    <label className="block text-[10px] uppercase tracking-wider text-cream/75 mb-1">
+                      Enter {selectedBank.shortName} FT / Reference # (Optional if sending via WhatsApp after):
                     </label>
                     <input
                       type="text"
                       value={form.paymentReference}
                       onChange={(e) => setForm({ ...form, paymentReference: e.target.value })}
                       placeholder="e.g. FT2632..."
-                      className="w-full bg-forest-surface border border-forest-light/40 px-3 py-1.5 text-xs text-cream focus:outline-none focus:border-gold"
+                      className="w-full bg-forest-surface border border-forest-light/40 px-3 py-2 text-xs text-cream font-mono focus:outline-none focus:border-gold"
                     />
                   </div>
                 </div>
               )}
 
               {form.paymentMethod === 'cash-on-delivery' && (
-                <div className="p-4 bg-forest-dark border border-gold/40 text-xs space-y-1">
+                <div className="p-4 bg-[#0b1c12] border border-gold/40 text-xs space-y-1.5 animate-fadeIn">
                   <span className="font-bold text-gold uppercase tracking-wider text-[11px] block">
-                    Cash / Telebirr on Doorstep Delivery:
+                    Pay at Your Doorstep (Addis Ababa):
                   </span>
                   <p className="text-cream/80 font-light leading-relaxed">
-                    You can pay in cash or transfer via Telebirr directly to our delivery courier when your QALOS package arrives at your home or office in Addis Ababa.
+                    Nothing due online right now. Simply inspect your package upon arrival and pay{' '}
+                    <strong className="text-gold">{formatPrice(grandTotalETB)}</strong> in cash or instant Telebirr transfer directly to our courier.
                   </p>
                 </div>
               )}
 
               {form.paymentMethod === 'chapa' && (
-                <div className="p-4 bg-forest-dark border border-gold/40 text-xs space-y-1">
+                <div className="p-4 bg-[#0b1c12] border border-gold/40 text-xs space-y-1.5 animate-fadeIn">
                   <span className="font-bold text-gold uppercase tracking-wider text-[11px] block">
-                    Chapa Payment Gateway (Sandbox Ready):
+                    Online Card &amp; Diaspora Payment:
                   </span>
                   <p className="text-cream/80 font-light leading-relaxed">
-                    Digital card / mobile payment gateway will process securely upon order confirmation.
+                    Complete your order below and our concierge will dispatch your secure Visa / Mastercard / Chapa payment link immediately.
                   </p>
                 </div>
               )}
             </div>
 
-            {/* Action Submit */}
-            <div className="space-y-3">
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full py-4 rounded-full bg-[#B49A61] hover:bg-[#c4ab72] text-[#102719] text-xs tracking-[0.2em] uppercase font-bold transition-all duration-300 shadow-xl flex items-center justify-center gap-2 hover:scale-[1.01]"
-              >
-                {isSubmitting ? (
-                  <span>DISPATCHING ORDER...</span>
-                ) : (
-                  <span>PLACE ORDER · {formatPrice(grandTotalETB)}</span>
-                )}
-              </button>
+            {/* Step 4: Final Clear Review & Easy Order Submission */}
+            <div className="p-6 bg-forest border border-gold/40 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between flex-wrap gap-2 border-b border-forest-light/20 pb-3">
+                <div className="flex items-center gap-2 text-gold">
+                  <ShieldCheck className="w-4 h-4" />
+                  <h3 className="text-sm font-semibold uppercase tracking-[0.2em]">
+                    04. Confirm &amp; Complete Order
+                  </h3>
+                </div>
+                <span className="text-sm font-serif font-bold text-gold">
+                  Total: {formatPrice(grandTotalETB)}
+                </span>
+              </div>
 
-              <button
-                type="button"
-                onClick={handleWhatsAppInstantCheckout}
-                className="w-full py-3 rounded-full bg-emerald-800 hover:bg-emerald-700 text-white text-xs tracking-[0.16em] uppercase font-semibold transition-all flex items-center justify-center gap-2 border border-emerald-500/40 shadow-md"
-              >
-                <MessageCircle className="w-4 h-4 text-emerald-300" />
-                <span>CONFIRM & COMPLETE VIA WHATSAPP CONCIERGE</span>
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px] text-cream/80 bg-forest-dark/60 p-3 border border-forest-light/20">
+                <div>
+                  <span className="text-cream/50 block uppercase text-[9px] tracking-wider">Delivering To</span>
+                  <strong className="text-cream">{form.city}</strong>
+                  {form.subcityOrAddress ? ` — ${form.subcityOrAddress}` : ' (Enter street address above)'}
+                </div>
+                <div>
+                  <span className="text-cream/50 block uppercase text-[9px] tracking-wider">Selected Payment</span>
+                  <strong className="text-gold uppercase">
+                    {form.paymentMethod === 'telebirr'
+                      ? `Telebirr (${siteSettings.telebirrPhone})`
+                      : form.paymentMethod === 'cbe-birr'
+                      ? selectedBank.bankName
+                      : form.paymentMethod === 'cash-on-delivery'
+                      ? 'Cash / Telebirr on Delivery'
+                      : 'Online Card / Chapa'}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="space-y-3 pt-1">
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full py-4 rounded-full bg-[#B49A61] hover:bg-[#c4ab72] text-[#102719] text-xs tracking-[0.2em] uppercase font-bold transition-all duration-300 shadow-xl flex items-center justify-center gap-2 hover:scale-[1.01]"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  {isSubmitting ? (
+                    <span>CONFIRMING ORDER...</span>
+                  ) : (
+                    <span>COMPLETE ORDER NOW · {formatPrice(grandTotalETB)}</span>
+                  )}
+                </button>
+
+                <p className="text-[11px] text-center text-cream/65 font-light">
+                  You will immediately receive your official <strong className="text-gold">Order Receipt ID</strong> &amp; quick WhatsApp confirmation option on the next step.
+                </p>
+
+                <button
+                  type="button"
+                  onClick={handleWhatsAppInstantCheckout}
+                  className="w-full py-3 rounded-full bg-emerald-800/80 hover:bg-emerald-700 text-white text-xs tracking-[0.16em] uppercase font-semibold transition-all flex items-center justify-center gap-2 border border-emerald-500/40"
+                >
+                  <MessageCircle className="w-4 h-4 text-emerald-300" />
+                  <span>Or Order Directly via WhatsApp Concierge</span>
+                </button>
+              </div>
             </div>
 
           </div>

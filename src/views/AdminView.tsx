@@ -1376,6 +1376,11 @@ export const AdminView: React.FC = () => {
                                 {ord.paymentVerified ? 'PAID ✓' : 'VERIFY'}
                               </button>
                             </div>
+                            {ord.bankName && (
+                              <div className="text-[10px] text-sage/90 font-medium mt-0.5">
+                                {ord.bankName}
+                              </div>
+                            )}
                             {ord.paymentReference ? (
                               <div className="text-[10px] text-gold font-mono mt-0.5">
                                 Ref: {ord.paymentReference}
@@ -2758,13 +2763,48 @@ export const AdminView: React.FC = () => {
             </div>
 
             {/* Ethiopian Payment Merchant Accounts */}
-            <div className="p-6 bg-forest border border-forest-light/30 space-y-4">
-              <h3 className="text-sm uppercase tracking-wider text-gold font-medium border-b border-forest-light/20 pb-2">
-                Telebirr & Commercial Bank of Ethiopia Credentials
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="p-4 bg-forest-dark/60 border border-forest-light/30 space-y-3">
-                  <span className="font-bold text-xs text-cream block">Telebirr Checkout Account</span>
+            <div className="p-6 bg-forest border border-forest-light/30 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-forest-light/20 pb-2">
+                <div>
+                  <h3 className="text-sm uppercase tracking-wider text-gold font-medium">
+                    Telebirr &amp; Ethiopian Bank Accounts (Displayed at Checkout)
+                  </h3>
+                  <p className="text-[11px] text-cream/60">
+                    When customers select Telebirr or any bank at checkout, these numbers show automatically with a 1-click Copy button.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const current = draftSettings.bankAccounts || [];
+                    setDraftSettings({
+                      ...draftSettings,
+                      bankAccounts: [
+                        ...current,
+                        {
+                          id: `bank-${Date.now()}`,
+                          bankName: 'New Ethiopian Bank',
+                          shortName: 'Bank',
+                          ussdCode: '*',
+                          accountNumber: '',
+                          accountName: draftSettings.brandName || 'QALOS Botanical Care',
+                          active: true,
+                        },
+                      ],
+                    });
+                  }}
+                  className="px-3 py-1.5 bg-gold/20 border border-gold/40 text-gold hover:bg-gold hover:text-forest-dark text-[11px] uppercase font-bold tracking-wider transition-all self-start"
+                >
+                  + Add Ethiopian Bank
+                </button>
+              </div>
+
+              {/* Telebirr Box */}
+              <div className="p-4 bg-forest-dark/70 border border-gold/40 space-y-3">
+                <span className="font-bold text-xs text-gold uppercase tracking-wider block">
+                  Telebirr Merchant / Phone Checkout Account
+                </span>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
                       Telebirr Phone / Shortcode
@@ -2778,7 +2818,7 @@ export const AdminView: React.FC = () => {
                   </div>
                   <div>
                     <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
-                      Registered Merchant Name
+                      Registered Account Name
                     </label>
                     <input
                       type="text"
@@ -2788,32 +2828,116 @@ export const AdminView: React.FC = () => {
                     />
                   </div>
                 </div>
+              </div>
 
-                <div className="p-4 bg-forest-dark/60 border border-forest-light/30 space-y-3">
-                  <span className="font-bold text-xs text-cream block">Commercial Bank of Ethiopia (CBE)</span>
-                  <div>
-                    <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
-                      CBE Account Number
-                    </label>
-                    <input
-                      type="text"
-                      value={draftSettings.cbeAccountNumber}
-                      onChange={(e) => setDraftSettings({ ...draftSettings, cbeAccountNumber: e.target.value })}
-                      className="w-full bg-forest border border-forest-light/40 px-3 py-1.5 text-xs text-cream focus:outline-none focus:border-gold font-mono"
-                    />
+              {/* Multi-Bank Grid */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {(draftSettings.bankAccounts || []).map((bank, idx) => (
+                  <div
+                    key={bank.id}
+                    className={`p-4 border space-y-3 ${
+                      bank.active ? 'bg-forest-dark/60 border-forest-light/30' : 'bg-forest-dark/20 border-forest-light/15 opacity-60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <input
+                        type="text"
+                        value={bank.bankName}
+                        onChange={(e) => {
+                          const next = [...(draftSettings.bankAccounts || [])];
+                          next[idx] = { ...bank, bankName: e.target.value };
+                          setDraftSettings({ ...draftSettings, bankAccounts: next });
+                        }}
+                        className="font-bold text-xs text-cream bg-transparent border-b border-forest-light/30 focus:outline-none focus:border-gold flex-1"
+                      />
+                      <label className="flex items-center gap-1.5 text-[10px] uppercase text-cream/80 cursor-pointer shrink-0">
+                        <input
+                          type="checkbox"
+                          checked={bank.active}
+                          onChange={(e) => {
+                            const next = [...(draftSettings.bankAccounts || [])];
+                            next[idx] = { ...bank, active: e.target.checked };
+                            setDraftSettings({ ...draftSettings, bankAccounts: next });
+                          }}
+                          className="accent-gold"
+                        />
+                        <span>Active</span>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="col-span-2">
+                        <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
+                          Short Label
+                        </label>
+                        <input
+                          type="text"
+                          value={bank.shortName}
+                          onChange={(e) => {
+                            const next = [...(draftSettings.bankAccounts || [])];
+                            next[idx] = { ...bank, shortName: e.target.value };
+                            setDraftSettings({ ...draftSettings, bankAccounts: next });
+                          }}
+                          className="w-full bg-forest border border-forest-light/40 px-2.5 py-1 text-xs text-cream"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
+                          USSD
+                        </label>
+                        <input
+                          type="text"
+                          value={bank.ussdCode}
+                          onChange={(e) => {
+                            const next = [...(draftSettings.bankAccounts || [])];
+                            next[idx] = { ...bank, ussdCode: e.target.value };
+                            setDraftSettings({ ...draftSettings, bankAccounts: next });
+                          }}
+                          className="w-full bg-forest border border-forest-light/40 px-2.5 py-1 text-xs text-gold font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
+                          Account Number
+                        </label>
+                        <input
+                          type="text"
+                          value={bank.accountNumber}
+                          onChange={(e) => {
+                            const next = [...(draftSettings.bankAccounts || [])];
+                            next[idx] = { ...bank, accountNumber: e.target.value };
+                            setDraftSettings({
+                              ...draftSettings,
+                              bankAccounts: next,
+                              cbeAccountNumber:
+                                bank.id === 'bank-cbe' ? e.target.value : draftSettings.cbeAccountNumber,
+                            });
+                          }}
+                          placeholder="Enter account number..."
+                          className="w-full bg-forest border border-forest-light/40 px-2.5 py-1.5 text-xs text-gold font-mono focus:outline-none focus:border-gold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
+                          Account Holder Name
+                        </label>
+                        <input
+                          type="text"
+                          value={bank.accountName}
+                          onChange={(e) => {
+                            const next = [...(draftSettings.bankAccounts || [])];
+                            next[idx] = { ...bank, accountName: e.target.value };
+                            setDraftSettings({ ...draftSettings, bankAccounts: next });
+                          }}
+                          className="w-full bg-forest border border-forest-light/40 px-2.5 py-1.5 text-xs text-cream"
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-[10px] uppercase tracking-wider text-cream/70 mb-1">
-                      CBE Account Holder Name
-                    </label>
-                    <input
-                      type="text"
-                      value={draftSettings.cbeAccountName}
-                      onChange={(e) => setDraftSettings({ ...draftSettings, cbeAccountName: e.target.value })}
-                      className="w-full bg-forest border border-forest-light/40 px-3 py-1.5 text-xs text-cream focus:outline-none focus:border-gold"
-                    />
-                  </div>
-                </div>
+                ))}
               </div>
             </div>
 
